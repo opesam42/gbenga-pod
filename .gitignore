@@ -1,0 +1,116 @@
+# ==============================================================================
+# Python & Bytecode
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# ==============================================================================
+# Virtual Environments
+# ==============================================================================
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ==============================================================================
+# Environment Variables & Secrets
+# ==============================================================================
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ==============================================================================
+# Databases (Local Development)
+# ==============================================================================
+*.sqlite3
+*.sqlite3-journal
+*.db
+*.db-journal
+
+# ==============================================================================
+# Media Storage & Temporary Processing Directories
+# ==============================================================================
+# Raw audio uploads and staged files
+media_staging/
+!media_staging/.gitkeep
+
+# Generated HLS playlists (.m3u8) and audio chunks (.ts, .m4s)
+media_output/
+!media_output/.gitkeep
+
+# Standard Django media directory fallback
+media/
+!media/.gitkeep
+
+# Local temporary processing scratchpads
+/tmp/
+*.tmp
+
+# ==============================================================================
+# Celery & Worker Artifacts
+# ==============================================================================
+*.pid
+*.bw
+celerybeat-schedule
+celerybeat.pid
+
+# ==============================================================================
+# Static Files (Collected by collectstatic in production)
+# ==============================================================================
+/staticfiles/
+/static_root/
+
+# ==============================================================================
+# IDEs, Editors & Operating System Metadata
+# ==============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+
+# Media uploads and generated HLS outputs
+media/
+!media/.gitkeep
+
+# Local manual test files
+samples/
+sample_media/
+
+# Ignore loose audio files at root level
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.aac
+*.ogg
