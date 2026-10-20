@@ -1,0 +1,116 @@
+import logging
+import shutil
+import tempfile
+from pathlib import Path
+
+from celery import shared_task
+from django.core.files.storage import default_storage
+from django.db import transaction
+from django.utils import timezone
+
+from media_ingestion.models import AudioTrack
+from processing_engine.services import (
+    AudioProcessingError,
+    HLSMuxerService,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    acks_late=True,
+)
+def process_audio_track(self, track_id: str) -> None:
+    """Process a pending audio track into normalized HLS media."""
+    try:
+        with transaction.atomic():
+            track = (
+                AudioTrack.objects.select_for_update(skip_locked=True).get(
+                    id=track_id, status=AudioTrack.StatusChoices.PENDING
+                )
+            )
+            track.status = AudioTrack.StatusChoices.PROCESSING
+            track.save(update_fields=["status", "updated_at"])
+
+    except AudioTrack.DoesNotExist:
+        logger.warning(
+            f"Track '{track_id}' skipped: not in PENDING state or locked by "
+            f"another worker."
+        )
+        return
+
+    temp_file_obj = None
+
+    try:
+        try:
+            local_input_path = Path(default_storage.path(track.staging_file_path))
+        except NotImplementedError:
+            file_suffix = Path(track.staging_file_path).suffix or ".mp3"
+            temp_file_obj = tempfile.NamedTemporaryFile(
+                suffix=file_suffix, delete=True
+            )
+
+            with default_storage.open(track.staging_file_path, "rb") as remote_file:
+                shutil.copyfileobj(remote_file, temp_file_obj)
+                temp_file_obj.flush()
+
+            local_input_path = Path(temp_file_obj.name)
+
+        muxer = HLSMuxerService()
+        result = muxer.process_track(
+            local_raw_path=Path(local_input_path),
+            track_id=str(track.id),
+        )
+
+        track.hls_manifest_path = result.master_playlist_path
+        track.technical_metadata = {
+            **track.technical_metadata,
+            "integrated_loudness": result.integrated_loudness,
+            "loudness_range": result.loudness_range,
+            "max_true_peak": result.max_true_peak,
+        }
+        track.status = AudioTrack.StatusChoices.READY
+        track.error_log = ""
+        track.processed_at = timezone.now()
+        track.save(
+            update_fields=[
+                "hls_manifest_path",
+                "technical_metadata",
+                "status",
+                "error_log",
+                "processed_at",
+                "updated_at",
+            ]
+        )
+        logger.info(
+            f"Successfully processed HLS track '{track.id}' into READY status."
+        )
+
+    except AudioProcessingError as exc:
+        error_msg = f"Audio transcoding failed: {str(exc)}"
+        logger.error(f"Processing error for track '{track.id}': {error_msg}")
+        track.status = AudioTrack.StatusChoices.FAILED
+        track.error_log = error_msg
+        track.save(update_fields=["status", "error_log", "updated_at"])
+
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected crash while processing track '{track.id}'."
+        )
+        if self.request.retries >= self.max_retries:
+            track.status = AudioTrack.StatusChoices.FAILED
+            track.error_log = f"Unexpected system exception: {exc}"
+            track.save(update_fields=["status", "error_log", "updated_at"])
+            raise
+
+        track.status = AudioTrack.StatusChoices.PENDING
+        track.error_log = f"Retrying after unexpected error: {exc}"
+        track.save(update_fields=["status", "error_log", "updated_at"])
+        raise self.retry(exc=exc)
+
+    finally:
+        if temp_file_obj is not None:
+            temp_file_obj.close()

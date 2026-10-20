@@ -1,0 +1,296 @@
+import os
+import json
+import logging
+import tempfile
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from core.storage import save_to_storage, delete_from_storage, key_exists
+
+logger = logging.getLogger(__name__)
+
+
+class AudioProcessingError(Exception):
+    """Domain exception raised when FFmpeg process execution or parsing fails."""
+
+    pass
+
+
+@dataclass
+class HLSProcessingResult:
+    master_playlist_path: str
+    integrated_loudness: float  # Measured LUFS
+    loudness_range: float  # Measured LRA
+    max_true_peak: float  # Measured dBTP
+
+
+class HLSMuxerService:
+
+    def __init__(
+        self,
+        target_i: float = -14.0,  # Target Integrated Loudness
+        target_tp: float = -1.5,  # Target True Peak
+        target_lra: float = 11.0,  # Target Loudness Range
+        segment_duration: int = 10,
+    ):
+        self.target_i = target_i
+        self.target_tp = target_tp
+        self.target_lra = target_lra
+        self.segment_duration = segment_duration
+
+    def _execute_cmd(self, cmd: list[str], timeout: float = 300.0) -> str:
+        """Low-level execution boundary.
+
+        Executes CLI binaries, enforces timeouts, captures outputs, and translates
+        low-level subprocess errors into domain exceptions.
+        """
+        try:
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=True,
+                timeout=timeout,
+            )
+            return result.stderr
+
+        except FileNotFoundError as exc:
+            msg = f"System binary '{cmd[0]}' is missing from system PATH."
+            logger.critical(msg)
+            raise AudioProcessingError(msg) from exc
+
+        except subprocess.CalledProcessError as exc:
+            msg = (
+                f"Command '{cmd[0]}' failed with exit code {exc.returncode}.\n"
+                f"Stderr output:\n{exc.stderr}"
+            )
+            logger.error(msg)
+            raise AudioProcessingError(
+                f"FFmpeg execution failed: {exc.stderr.strip()}"
+            ) from exc
+
+        except subprocess.TimeoutExpired as exc:
+            msg = f"Command '{cmd[0]}' timed out after {exc.timeout} seconds."
+            logger.error(msg)
+            raise AudioProcessingError(msg) from exc
+
+    def _run_analysis_pass(self, audio_path: Path) -> dict:
+        """Pass 1: Measure raw input acoustics without altering the file."""
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(audio_path),
+            "-af",
+            f"loudnorm=I={self.target_i}:TP={self.target_tp}:LRA={self.target_lra}:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ]
+
+        stderr_output = self._execute_cmd(cmd, timeout=120.0)
+
+        json_start = stderr_output.find("{")
+        json_end = stderr_output.rfind("}") + 1
+
+        if json_start == -1 or json_end == 0:
+            raise AudioProcessingError(
+                "Failed to locate JSON telemetry block in FFmpeg output."
+            )
+
+        try:
+            return json.loads(stderr_output[json_start:json_end])
+        except json.JSONDecodeError as exc:
+            raise AudioProcessingError(
+                f"Malformed JSON in FFmpeg telemetry output: {exc}"
+            ) from exc
+        
+
+    def _run_normalization_pass(
+        self, input_path: Path, output_path: Path, measured: dict
+    ) -> None:
+        """Pass 2: Perform high-precision linear normalization using Pass 1 metrics."""
+        loudnorm_filter = (
+            f"loudnorm=I={self.target_i}:"
+            f"TP={self.target_tp}:"
+            f"LRA={self.target_lra}:"
+            f"measured_I={measured['input_i']}:"
+            f"measured_LRA={measured['input_lra']}:"
+            f"measured_TP={measured['input_tp']}:"
+            f"measured_thresh={measured['input_thresh']}:"
+            f"offset={measured['target_offset']}:"
+            f"linear=true:"
+            f"print_format=summary"
+        )
+
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(input_path),
+            "-af",
+            loudnorm_filter,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "44100",
+            str(output_path),
+        ]
+
+        self._execute_cmd(cmd, timeout=300.0)
+
+
+    def _run_hls_slicing(
+        self, 
+        normalized_aac_path: Path, 
+        scratch_hls_dir: Path
+    ) -> Path:
+        """Slices normalized AAC audio into uniform 10s .ts chunks and .m3u8 playlist."""
+        master_playlist = scratch_hls_dir / "master.m3u8"
+        segment_pattern = str(scratch_hls_dir / "segment_%05d.ts")
+
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(normalized_aac_path),
+            "-c:a",
+            "copy",  # Fast stream copy without re-encoding
+            "-f",
+            "hls",  # HTTP Live Streaming muxer
+            "-hls_time",
+            str(self.segment_duration),
+            "-hls_playlist_type",
+            "vod",  # Static Video-On-Demand playlist
+            "-hls_segment_type",
+            "mpegts",  # MPEG-2 Transport Stream container
+            "-hls_segment_filename",
+            segment_pattern,
+            str(master_playlist),
+        ]
+        self._execute_cmd(cmd, timeout=300.0)
+        return master_playlist
+
+    def _persist_hls_to_storage(
+        self, scratch_hls_dir: Path, track_id: str
+    ) -> str:
+        """Persists generated HLS files to storage atomically and deterministically.
+
+        1. Categorizes assets into segments (.ts) and manifests (.m3u8).
+        2. Uploads all media segments first.
+        3. Uploads master.m3u8 LAST so players never fetch incomplete playlists.
+        4. Captures return value from save_to_storage().
+        5. Performs immediate rollback cleanup if any upload step fails.
+        """
+        target_prefix = f"hls/{track_id}"
+
+        # Group files into segments vs playlists
+        ts_files: list[tuple[Path, Path]] = []
+        playlist_files: list[tuple[Path, Path]] = []
+
+        for root, _, files in os.walk(scratch_hls_dir):
+            for file_name in files:
+                local_file_path = Path(root) / file_name
+                relative_path = local_file_path.relative_to(scratch_hls_dir)
+
+                if file_name.endswith(".m3u8"):
+                    playlist_files.append((local_file_path, relative_path))
+                else:
+                    ts_files.append((local_file_path, relative_path))
+
+        uploaded_keys: list[str] = []
+
+        def _rollback(keys: list[str]) -> None:
+            """Removes partially uploaded files if persistence fails."""
+            for key in keys:
+                try:
+                    if key_exists(key):
+                        delete_from_storage(key)
+                except Exception as clean_err:
+                    logger.warning(
+                        f"Failed to rollback key '{key}': {clean_err}"
+                    )
+
+        try:
+            # Step 1: Upload media segments first
+            for local_file_path, relative_path in ts_files:
+                storage_key = f"{target_prefix}/{relative_path}"
+
+                # Remove previous files that could cause collision and data corruption
+                if key_exists(storage_key):
+                    delete_from_storage(storage_key)
+
+                with open(local_file_path, "rb") as f:
+                    saved_key = (
+                        save_to_storage(storage_key, f) or storage_key
+                    )
+                    uploaded_keys.append(saved_key)
+
+            # Step 2: Upload manifest LAST
+            master_key = None
+            for local_file_path, relative_path in playlist_files:
+                storage_key = f"{target_prefix}/{relative_path}"
+
+                if key_exists(storage_key):
+                    delete_from_storage(storage_key)
+
+                with open(local_file_path, "rb") as f:
+                    saved_key = (
+                        save_to_storage(storage_key, f) or storage_key
+                    )
+                    uploaded_keys.append(saved_key)
+
+                    if relative_path.name == "master.m3u8":
+                        master_key = saved_key
+
+            if not master_key:
+                raise AudioProcessingError(
+                    f"master.m3u8 playlist was not generated for track {track_id}"
+                )
+
+            return master_key
+
+        except Exception as exc:
+            logger.error(
+                f"HLS asset persistence failed for track '{track_id}'. Rolling back: {exc}"
+            )
+            _rollback(uploaded_keys)
+            raise AudioProcessingError(
+                f"Failed to persist HLS assets to storage: {exc}"
+            ) from exc
+
+  
+
+    def process_track(
+        self, 
+        local_raw_path: Path, 
+        track_id: str
+    ) -> HLSProcessingResult:
+        """Public Entry Point: Executes normalization, HLS slicing, and cloud storage persistence inside an auto-cleaning temporary scratch workspace."""
+        with tempfile.TemporaryDirectory() as scratch_dir_str:
+            scratch_dir = Path(scratch_dir_str)
+            normalized_aac = scratch_dir / "normalized.aac"
+            hls_out_dir = scratch_dir / "hls"
+            hls_out_dir.mkdir(parents=True, exist_ok=True)
+
+            # Normalize Loudness (Two-Pass EBU R128)
+            analysis = self._run_analysis_pass(local_raw_path)
+            self._run_normalization_pass(
+                local_raw_path, normalized_aac, analysis
+            )
+
+            # Slice into HLS (.m3u8 and .ts segments)
+            self._run_hls_slicing(normalized_aac, hls_out_dir)
+
+            # Upload HLS assets to default_storage
+            master_key = self._persist_hls_to_storage(hls_out_dir, track_id)
+
+            return HLSProcessingResult(
+                master_playlist_path=master_key,
+                integrated_loudness=float(analysis["input_i"]),
+                loudness_range=float(analysis["input_lra"]),
+                max_true_peak=float(analysis["input_tp"]),
+            )

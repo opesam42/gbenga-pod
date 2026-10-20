@@ -28,3 +28,8 @@ def save_to_storage(target_path: str, file_obj: BinaryIO) -> str:
 
 def delete_from_storage(target_file: str) -> str:
     return default_storage.delete(target_file)
+
+def key_exists(target_path: str) -> bool:
+    key = target_path
+    return default_storage.exists(key)
+

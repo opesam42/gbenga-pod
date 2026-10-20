@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'media_ingestion.apps.MediaIngestionConfig',
+    'processing_engine.apps.ProcessingEngineConfig'
 ]
 
 MIDDLEWARE = [
@@ -147,3 +148,24 @@ ALLOWED_MIME_TYPES = {
     'video/mp4',  # Common MIME signature for .m4a containers in libmagic
 }
 AUDIO_STAGING_PREFIX = "original_audio"
+
+
+# Celery task queue
+CELERY_BROKER_URL = os.getenv(
+    "CELERY_BROKER_URL", "redis://127.0.0.1:6379/0"
+)
+CELERY_RESULT_BACKEND = os.getenv(
+    "CELERY_RESULT_BACKEND", "redis://127.0.0.1:6379/1"
+)
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_ENABLE_UTC = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_SOFT_TIME_LIMIT = 900
+CELERY_TASK_TIME_LIMIT = 960
+CELERY_TASK_ROUTES = {
+    "media_ingestion.tasks.process_audio_track": {"queue": "media_processing"},
+}

@@ -1,16 +1,14 @@
 import os
-import uuid
 
 import magic
-from django.core.files.storage import default_storage
 from django.conf import settings
 from rest_framework import serializers
 from media_ingestion.models import AudioTrack
-from core.storage import build_storage_key, save_to_storage, delete_from_storage
 
 
 class AudioTrackUploadSerializer(serializers.ModelSerializer):
     file = serializers.FileField(write_only=True, required=True)
+    title = serializers.CharField(required=False)   # title is optional as the file name can be the title
 
     class Meta:
         model = AudioTrack
@@ -59,23 +57,3 @@ class AudioTrackUploadSerializer(serializers.ModelSerializer):
             )
 
         return value
-
-    def create(self, validated_data):
-        file_obj = validated_data.pop('file')
-
-        extension = os.path.splitext(file_obj.name)[1].lower()
-        file_path = build_storage_key(
-            prefix=settings.AUDIO_STAGING_PREFIX,
-            original_filename=file_obj.name,
-        )
-        save_to_storage(target_path=file_path, file_obj=file_obj)
-        
-        try:
-            return AudioTrack.objects.create(
-                staging_file_path=file_path,
-                status=AudioTrack.StatusChoices.PENDING,
-                **validated_data
-            )
-        except Exception:
-            delete_from_storage(file_path)
-            raise

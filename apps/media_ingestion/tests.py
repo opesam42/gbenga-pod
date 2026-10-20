@@ -1,12 +1,17 @@
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
+from rest_framework.test import APIRequestFactory
 
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import AudioTrackUploadSerializer
+from media_ingestion.services import handle_audio_upload
+from media_ingestion.tasks import process_audio_track
+from media_ingestion.views import AudioTrackUploadView
 
 
 class AudioTrackUploadSerializerTests(TestCase):
@@ -21,13 +26,16 @@ class AudioTrackUploadSerializerTests(TestCase):
         return SimpleUploadedFile(name, content, content_type='audio/mpeg')
 
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
-    def test_valid_upload_is_stored_and_track_references_it(self, _mock_magic):
+    def test_service_stores_uploaded_file_and_creates_pending_track(self, _mock_magic):
         serializer = AudioTrackUploadSerializer(
             data={'title': 'Example track', 'file': self.make_upload()}
         )
 
         self.assertTrue(serializer.is_valid(), serializer.errors)
-        track = serializer.save()
+        track = handle_audio_upload(
+            file_obj=serializer.validated_data['file'],
+            title=serializer.validated_data.get('title'),
+        )
         saved_track = AudioTrack.objects.get(pk=track.pk)
 
         self.assertEqual(saved_track.title, 'Example track')
@@ -35,6 +43,26 @@ class AudioTrackUploadSerializerTests(TestCase):
         self.assertTrue(default_storage.exists(saved_track.staging_file_path))
         with default_storage.open(saved_track.staging_file_path, 'rb') as stored_file:
             self.assertEqual(stored_file.read(), b'audio bytes')
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
+    def test_service_enqueues_processing_after_commit(
+        self, _mock_magic, mock_delay
+    ):
+        serializer = AudioTrackUploadSerializer(
+            data={'title': 'Queued track', 'file': self.make_upload()}
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            track = handle_audio_upload(
+                file_obj=serializer.validated_data['file'],
+                title=serializer.validated_data.get('title'),
+            )
+            mock_delay.assert_not_called()
+
+        self.assertEqual(len(callbacks), 1)
+        mock_delay.assert_called_once_with(str(track.pk))
 
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
     def test_uploads_with_same_filename_do_not_collide(self, _mock_magic):
@@ -47,8 +75,14 @@ class AudioTrackUploadSerializerTests(TestCase):
 
         self.assertTrue(first_serializer.is_valid(), first_serializer.errors)
         self.assertTrue(second_serializer.is_valid(), second_serializer.errors)
-        first_track = first_serializer.save()
-        second_track = second_serializer.save()
+        first_track = handle_audio_upload(
+            file_obj=first_serializer.validated_data['file'],
+            title=first_serializer.validated_data.get('title'),
+        )
+        second_track = handle_audio_upload(
+            file_obj=second_serializer.validated_data['file'],
+            title=second_serializer.validated_data.get('title'),
+        )
 
         saved_tracks = list(
             AudioTrack.objects.filter(pk__in=[first_track.pk, second_track.pk]).order_by('title')
@@ -102,15 +136,88 @@ class AudioTrackUploadSerializerTests(TestCase):
         self.assertIn('mime type', str(serializer.errors['file']).lower())
         _mock_magic.assert_called_once()
 
+    @patch('media_ingestion.services.save_to_storage')
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
-    @patch('media_ingestion.serializers.AudioTrack.objects.create', side_effect=RuntimeError)
-    def test_stored_file_is_deleted_if_track_creation_fails(self, _mock_create, _mock_magic):
+    def test_upload_failure_marks_track_failed_and_removes_partial_file(
+        self, _mock_magic, mock_save
+    ):
         serializer = AudioTrackUploadSerializer(
             data={'title': 'Example track', 'file': self.make_upload()}
         )
 
         self.assertTrue(serializer.is_valid(), serializer.errors)
-        with self.assertRaises(RuntimeError):
-            serializer.save()
+        def save_then_fail(*, target_path, file_obj):
+            default_storage.save(target_path, file_obj)
+            raise RuntimeError('storage write failed')
 
+        mock_save.side_effect = save_then_fail
+
+        with self.assertRaisesMessage(RuntimeError, 'storage write failed'):
+            handle_audio_upload(
+                file_obj=serializer.validated_data['file'],
+                title=serializer.validated_data.get('title'),
+            )
+
+        failed_track = AudioTrack.objects.get(title='Example track')
+        self.assertEqual(failed_track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertIn('storage write failed', failed_track.error_log)
         self.assertEqual(default_storage.listdir('original_audio')[1], [])
+
+    @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
+    def test_upload_view_calls_service_and_returns_created_track(self, _mock_magic):
+        request = APIRequestFactory().post(
+            '/tracks/upload/',
+            {'title': 'View track', 'file': self.make_upload()},
+            format='multipart',
+        )
+
+        response = AudioTrackUploadView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['title'], 'View track')
+        self.assertEqual(response.data['status'], AudioTrack.StatusChoices.PENDING)
+        self.assertTrue(
+            AudioTrack.objects.filter(pk=response.data['id']).exists()
+        )
+
+
+class AudioTrackProcessingTaskTests(TestCase):
+    def setUp(self):
+        self.media_root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_root.cleanup)
+        media_settings = override_settings(MEDIA_ROOT=self.media_root.name)
+        media_settings.enable()
+        self.addCleanup(media_settings.disable)
+
+        staging_path = default_storage.save(
+            'original_audio/task-source.wav',
+            SimpleUploadedFile('task-source.wav', b'audio bytes'),
+        )
+        self.track = AudioTrack.objects.create(
+            title='Task track',
+            status=AudioTrack.StatusChoices.PENDING,
+            staging_file_path=staging_path,
+        )
+
+    @patch('media_ingestion.tasks.HLSMuxerService.process_track')
+    def test_success_stores_metrics_in_technical_metadata(self, mock_process):
+        mock_process.return_value = SimpleNamespace(
+            master_playlist_path='hls/track/master.m3u8',
+            integrated_loudness=-14.0,
+            loudness_range=5.0,
+            max_true_peak=-1.5,
+        )
+
+        process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.READY)
+        self.assertEqual(
+            self.track.technical_metadata,
+            {
+                'integrated_loudness': -14.0,
+                'loudness_range': 5.0,
+                'max_true_peak': -1.5,
+            },
+        )
+        self.assertIsNotNone(self.track.processed_at)
