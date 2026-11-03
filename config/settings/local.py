@@ -9,5 +9,5 @@ from .base import *
 
 # LOCAL DEVELOPMENT SETTINGS
 DEBUG = True
-
-
+JWT_COOKIE_SECURE = False
+CSRF_COOKIE_SECURE = False
