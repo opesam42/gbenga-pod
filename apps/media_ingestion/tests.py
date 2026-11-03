@@ -21,6 +21,52 @@ from media_ingestion.tasks import process_audio_track
 from media_ingestion.views import AudioTrackUploadView
 
 
+class AudioTrackUploadApiTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        self.user = get_user_model().objects.create_user(
+            email='upload-owner@example.com',
+            password='StrongPassword123!',
+        )
+        self.url = reverse('media_ingestion:track-upload')
+        self.media_root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_root.cleanup)
+        media_settings = override_settings(MEDIA_ROOT=self.media_root.name)
+        media_settings.enable()
+        self.addCleanup(media_settings.disable)
+
+    @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
+    def test_authenticated_file_only_upload_creates_user_track(self, _mock_magic):
+        self.client.force_authenticate(user=self.user)
+        audio_file = SimpleUploadedFile(
+            'episode.mp3',
+            b'audio bytes',
+            content_type='audio/mpeg',
+        )
+
+        response = self.client.post(
+            self.url,
+            {'file': audio_file},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        track = AudioTrack.objects.get(pk=response.data['id'])
+        self.assertEqual(track.user, self.user)
+        self.assertEqual(track.title, 'episode.mp3')
+        self.assertEqual(response.data['status'], AudioTrack.StatusChoices.PENDING)
+        self.assertEqual(
+            response.data['player_url'],
+            reverse('web:audio-player', kwargs={'track_id': track.pk}),
+        )
+
+    def test_upload_requires_authentication(self):
+        response = self.client.post(self.url, {}, format='multipart')
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
 class AudioTrackListApiTests(APITestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
@@ -216,16 +262,23 @@ class AudioTrackUploadSerializerTests(TestCase):
 
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
     def test_upload_view_calls_service_and_returns_created_track(self, _mock_magic):
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_user(
+            email='view-uploader@example.com',
+            password='StrongPassword123!',
+        )
         request = APIRequestFactory().post(
             '/tracks/upload/',
-            {'title': 'View track', 'file': self.make_upload()},
+            {'file': self.make_upload(name='View track.mp3')},
             format='multipart',
         )
+        force_authenticate(request, user=user)
 
         response = AudioTrackUploadView.as_view()(request)
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['title'], 'View track')
+        self.assertEqual(response.data['title'], 'View track.mp3')
         self.assertEqual(response.data['status'], AudioTrack.StatusChoices.PENDING)
         self.assertTrue(
             AudioTrack.objects.filter(pk=response.data['id']).exists()

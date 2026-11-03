@@ -1,5 +1,4 @@
 {% extends "web/base.html" %}
-{% load static %}
 
 {% block title %}Sign in · Podwave{% endblock %}
 
@@ -49,7 +48,7 @@
                     <p class="mt-2 text-sm text-stone-400" x-text="mode === 'login' ? 'Your audio library is waiting.' : 'Make a home for the audio you want to keep.'"></p>
                 </div>
 
-                <form @submit.prevent="submit" novalidate class="space-y-5">
+                <form @submit.prevent="submit" hx-boost="false" novalidate class="space-y-5">
                     <div>
                         <label for="email" class="mb-2 block text-sm font-medium text-stone-200">Email</label>
                         <input
@@ -129,8 +128,4 @@
         </div>
     </section>
 </main>
-{% endblock %}
-
-{% block page_scripts %}
-    <script defer src="{% static 'web/auth.js' %}"></script>
 {% endblock %}

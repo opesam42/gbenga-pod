@@ -27,6 +27,7 @@ class TrackLibraryPageView(TemplateView):
         context['csrf_api_url'] = reverse('accounts:csrf')
         context['refresh_api_url'] = reverse('accounts:token_refresh')
         context['logout_api_url'] = reverse('accounts:logout')
+        context['upload_api_url'] = reverse('media_ingestion:track-upload')
         context['auth_url'] = reverse('web:auth-page')
         return context
 

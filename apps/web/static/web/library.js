@@ -5,7 +5,23 @@
             tracks: [],
             loading: true,
             loggingOut: false,
+            uploading: false,
+            uploadProgress: 0,
+            uploadFilename: '',
+            uploadError: '',
+            uploadSuccess: '',
+            uploadTrayOpen: false,
+            activeSection: 'all',
             error: '',
+            refreshError: '',
+            pollTimer: null,
+            polling: false,
+            sections: [
+                { id: 'all', label: 'All tracks' },
+                { id: 'processing', label: 'Pending / processing' },
+                { id: 'ready', label: 'Ready' },
+                { id: 'failed', label: 'Failed' },
+            ],
 
             get config() {
                 const root = this.$root;
@@ -16,8 +32,31 @@
                 };
             },
 
+            get filteredTracks() {
+                if (this.activeSection === 'all') {
+                    return this.tracks;
+                }
+                if (this.activeSection === 'processing') {
+                    return this.tracks.filter((track) =>
+                        ['UPLOADING', 'PENDING', 'PROCESSING'].includes(track.status)
+                    );
+                }
+                return this.tracks.filter((track) => track.status === this.activeSection.toUpperCase());
+            },
+
+            get activeSectionLabel() {
+                return this.sections.find((section) => section.id === this.activeSection)?.label || 'Your library';
+            },
+
             async init() {
                 await this.load();
+                this.schedulePolling();
+            },
+
+            destroy() {
+                if (this.pollTimer) {
+                    window.clearTimeout(this.pollTimer);
+                }
             },
 
             async load() {
@@ -29,11 +68,7 @@
                         {},
                         this.config,
                     );
-                    this.tracks = await window.podcastApi.request(
-                        this.$root.dataset.tracksUrl,
-                        {},
-                        this.config,
-                    );
+                    await this.refreshTracks();
                 } catch (error) {
                     if (error instanceof window.podcastApi.ApiError && error.status === 401) {
                         window.location.replace(this.$root.dataset.authUrl);
@@ -44,6 +79,56 @@
                 } finally {
                     this.loading = false;
                 }
+            },
+
+            async refreshTracks() {
+                this.tracks = await window.podcastApi.request(
+                    this.$root.dataset.tracksUrl,
+                    {},
+                    this.config,
+                );
+                this.processTrackLinks();
+                this.refreshError = '';
+            },
+
+            processTrackLinks() {
+                this.$nextTick(() => window.htmx.process(this.$root));
+            },
+
+            schedulePolling() {
+                if (this.pollTimer) {
+                    window.clearTimeout(this.pollTimer);
+                    this.pollTimer = null;
+                }
+
+                const hasProcessingTracks = this.tracks.some((track) =>
+                    ['UPLOADING', 'PENDING', 'PROCESSING'].includes(track.status)
+                );
+                if (!hasProcessingTracks) {
+                    return;
+                }
+
+                this.pollTimer = window.setTimeout(async () => {
+                    if (this.polling) {
+                        this.schedulePolling();
+                        return;
+                    }
+
+                    this.polling = true;
+                    try {
+                        await this.refreshTracks();
+                    } catch (error) {
+                        if (error instanceof window.podcastApi.ApiError && error.status === 401) {
+                            window.location.replace(this.$root.dataset.authUrl);
+                            return;
+                        }
+                        this.refreshError = 'Could not refresh processing statuses. Retrying shortly.';
+                        console.error('Failed to refresh track statuses.', error);
+                    } finally {
+                        this.polling = false;
+                        this.schedulePolling();
+                    }
+                }, 5000);
             },
 
             async logout() {
@@ -64,6 +149,87 @@
                 }
             },
 
+            chooseFile() {
+                if (!this.uploading) {
+                    this.uploadError = '';
+                    this.$refs.fileInput.click();
+                }
+            },
+
+            async handleFileSelection(event) {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file || this.uploading) {
+                    return;
+                }
+
+                this.uploading = true;
+                this.uploadProgress = 0;
+                this.uploadFilename = file.name;
+                this.uploadError = '';
+                this.uploadSuccess = '';
+                this.uploadTrayOpen = true;
+
+                const formData = new FormData();
+                formData.append('file', file);
+
+                try {
+                    const track = await window.podcastApi.upload(
+                        this.$root.dataset.uploadUrl,
+                        formData,
+                        this.config,
+                        (progress) => {
+                            this.uploadProgress = progress;
+                        },
+                    );
+                    this.uploadProgress = 100;
+                    this.tracks = [
+                        track,
+                        ...this.tracks.filter((existing) => existing.id !== track.id),
+                    ];
+                    this.processTrackLinks();
+                    this.uploadSuccess = 'Upload complete · processing started';
+                    this.activeSection = 'processing';
+                    this.schedulePolling();
+                } catch (error) {
+                    if (error instanceof window.podcastApi.ApiError) {
+                        if (error.status === 401) {
+                            window.location.replace(this.$root.dataset.authUrl);
+                            return;
+                        }
+                        this.uploadError = this.getUploadError(error.data);
+                    } else {
+                        this.uploadError = 'The upload was interrupted. Check your connection and try again.';
+                        console.error('Audio upload failed.', error);
+                    }
+                } finally {
+                    this.uploading = false;
+                }
+            },
+
+            getUploadError(data) {
+                const fileErrors = data?.file;
+                if (fileErrors) {
+                    return Array.isArray(fileErrors)
+                        ? fileErrors.join(' ')
+                        : String(fileErrors);
+                }
+
+                const titleErrors = data?.title;
+                if (titleErrors) {
+                    return Array.isArray(titleErrors)
+                        ? titleErrors.join(' ')
+                        : String(titleErrors);
+                }
+
+                const detail = data?.detail || data?.non_field_errors;
+                if (detail) {
+                    return Array.isArray(detail) ? detail.join(' ') : String(detail);
+                }
+
+                return 'The upload could not be completed. Please try again.';
+            },
+
             formatDate(value) {
                 const date = new Date(value);
                 if (Number.isNaN(date.getTime())) {
@@ -72,6 +238,34 @@
                 return new Intl.DateTimeFormat(undefined, {
                     dateStyle: 'medium',
                 }).format(date);
+            },
+
+            countFor(sectionId) {
+                if (sectionId === 'all') {
+                    return this.tracks.length;
+                }
+                if (sectionId === 'processing') {
+                    return this.tracks.filter((track) =>
+                        ['UPLOADING', 'PENDING', 'PROCESSING'].includes(track.status)
+                    ).length;
+                }
+                return this.tracks.filter(
+                    (track) => track.status === sectionId.toUpperCase(),
+                ).length;
+            },
+
+            displayStatus(status) {
+                return status === 'UPLOADING'
+                    ? 'UPLOADING'
+                    : status === 'PENDING'
+                        ? 'PENDING'
+                        : status;
+            },
+
+            dismissUploadTray() {
+                if (!this.uploading) {
+                    this.uploadTrayOpen = false;
+                }
             },
 
             statusClass(status) {

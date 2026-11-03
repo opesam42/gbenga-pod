@@ -28,6 +28,7 @@ class AudioTrackListView(APIView):
 
 class AudioTrackUploadView(APIView):
     parser_classes = [MultiPartParser, FormParser]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
         serializer = AudioTrackUploadSerializer(data=request.data)
@@ -40,7 +41,10 @@ class AudioTrackUploadView(APIView):
             user=user,
         )
 
-        response_serializer = AudioTrackUploadSerializer(instance=track)
+        response_serializer = AudioTrackListSerializer(
+            instance=track,
+            context={'request': request},
+        )
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
 
 

@@ -6,13 +6,14 @@
 {% block content %}
 <main
     id="library-page"
-    class="mx-auto min-h-screen max-w-6xl px-4 py-8 sm:px-6 lg:px-8"
+    class="mx-auto min-h-screen max-w-7xl px-4 py-6 pb-36 sm:px-6 lg:px-8"
     x-data="trackLibrary"
     data-csrf-url="{{ csrf_api_url }}"
     data-tracks-url="{{ tracks_api_url }}"
     data-current-user-url="{{ current_user_api_url }}"
     data-refresh-url="{{ refresh_api_url }}"
     data-logout-url="{{ logout_api_url }}"
+    data-upload-url="{{ upload_api_url }}"
     data-auth-url="{{ auth_url }}"
 >
     <header class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
@@ -30,53 +31,177 @@
         </div>
     </header>
 
-    <section class="py-12">
-        <p class="text-sm font-semibold uppercase tracking-[0.22em] text-orange-300">Your listening space</p>
-        <div class="mt-3 flex flex-wrap items-end justify-between gap-4">
-            <div>
-                <h1 class="text-4xl font-black tracking-tight sm:text-5xl">Your library</h1>
-                <p class="mt-3 max-w-xl text-stone-400">Your uploaded tracks and their processing status will show up here.</p>
-            </div>
-            <span class="rounded-full border border-white/10 px-4 py-2 text-sm text-stone-300" x-text="`${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`"></span>
-        </div>
-    </section>
+    <input
+        x-ref="fileInput"
+        type="file"
+        class="sr-only"
+        accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/flac,audio/aac,audio/ogg"
+        @change="handleFileSelection"
+        aria-label="Choose an audio file to upload"
+    >
 
-    <p x-cloak x-show="loading" class="py-12 text-center text-stone-400" role="status">Loading your library…</p>
-    <div x-cloak x-show="error" class="rounded-2xl border border-rose-400/20 bg-rose-400/10 p-5 text-rose-200" role="alert">
-        <p x-text="error"></p>
-        <button type="button" @click="load" class="mt-3 font-semibold underline">Try again</button>
+    <div class="grid gap-8 py-8 md:grid-cols-[220px_minmax(0,1fr)]">
+        <aside aria-label="Track library sections" class="md:sticky md:top-6 md:self-start">
+            <p class="px-3 pb-3 text-xs font-bold uppercase tracking-[0.2em] text-stone-500">Your library</p>
+            <nav class="flex gap-2 overflow-x-auto md:flex-col">
+                <button
+                    type="button"
+                    @click="activeSection = 'all'"
+                    :aria-current="activeSection === 'all' ? 'page' : null"
+                    class="flex shrink-0 items-center justify-between gap-4 rounded-xl px-3 py-3 text-left text-sm font-medium transition"
+                    :class="activeSection === 'all' ? 'bg-orange-400/10 text-orange-200 ring-1 ring-orange-300/20' : 'text-stone-400 hover:bg-white/5 hover:text-white'"
+                >
+                    <span>All tracks</span>
+                    <span class="rounded-full bg-white/5 px-2 py-0.5 text-xs tabular-nums" x-text="countFor('all')"></span>
+                </button>
+                <button
+                    type="button"
+                    @click="activeSection = 'processing'"
+                    :aria-current="activeSection === 'processing' ? 'page' : null"
+                    class="flex shrink-0 items-center justify-between gap-4 rounded-xl px-3 py-3 text-left text-sm font-medium transition"
+                    :class="activeSection === 'processing' ? 'bg-orange-400/10 text-orange-200 ring-1 ring-orange-300/20' : 'text-stone-400 hover:bg-white/5 hover:text-white'"
+                >
+                    <span>Pending / processing</span>
+                    <span class="rounded-full bg-white/5 px-2 py-0.5 text-xs tabular-nums" x-text="countFor('processing')"></span>
+                </button>
+                <button
+                    type="button"
+                    @click="activeSection = 'ready'"
+                    :aria-current="activeSection === 'ready' ? 'page' : null"
+                    class="flex shrink-0 items-center justify-between gap-4 rounded-xl px-3 py-3 text-left text-sm font-medium transition"
+                    :class="activeSection === 'ready' ? 'bg-orange-400/10 text-orange-200 ring-1 ring-orange-300/20' : 'text-stone-400 hover:bg-white/5 hover:text-white'"
+                >
+                    <span>Ready</span>
+                    <span class="rounded-full bg-white/5 px-2 py-0.5 text-xs tabular-nums" x-text="countFor('ready')"></span>
+                </button>
+                <button
+                    type="button"
+                    @click="activeSection = 'failed'"
+                    :aria-current="activeSection === 'failed' ? 'page' : null"
+                    class="flex shrink-0 items-center justify-between gap-4 rounded-xl px-3 py-3 text-left text-sm font-medium transition"
+                    :class="activeSection === 'failed' ? 'bg-orange-400/10 text-orange-200 ring-1 ring-orange-300/20' : 'text-stone-400 hover:bg-white/5 hover:text-white'"
+                >
+                    <span>Failed</span>
+                    <span class="rounded-full bg-white/5 px-2 py-0.5 text-xs tabular-nums" x-text="countFor('failed')"></span>
+                </button>
+            </nav>
+            <button
+                type="button"
+                @click="chooseFile"
+                :disabled="uploading"
+                class="mt-5 hidden w-full rounded-xl bg-orange-400 px-4 py-3 text-sm font-bold text-stone-950 transition hover:bg-orange-300 disabled:cursor-not-allowed disabled:opacity-60 md:block"
+            >Upload audio</button>
+            <p class="mt-4 hidden px-3 text-xs leading-5 text-stone-500 md:block">MP3, WAV, M4A, FLAC, AAC, or OGG. Up to 500 MB.</p>
+        </aside>
+
+        <section class="min-w-0">
+            <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                    <p class="text-sm font-semibold uppercase tracking-[0.22em] text-orange-300">Your listening space</p>
+                    <h1 class="mt-2 text-4xl font-black tracking-tight" x-text="activeSectionLabel"></h1>
+                    <p class="mt-2 text-sm text-stone-400">Uploads appear here while they’re being prepared for playback.</p>
+                </div>
+                <span class="rounded-full border border-white/10 px-4 py-2 text-sm text-stone-300" x-text="`${filteredTracks.length} ${filteredTracks.length === 1 ? 'track' : 'tracks'}`"></span>
+            </div>
+
+            <p x-cloak x-show="loading" class="py-12 text-center text-stone-400" role="status">Loading your library…</p>
+            <div x-cloak x-show="error" class="rounded-2xl border border-rose-400/20 bg-rose-400/10 p-5 text-rose-200" role="alert">
+                <p x-text="error"></p>
+                <button type="button" @click="load" class="mt-3 font-semibold underline">Try again</button>
+            </div>
+            <p x-cloak x-show="!loading && !error && refreshError" class="mb-4 text-sm text-amber-200" role="status" x-text="refreshError"></p>
+
+            <section x-cloak x-show="!loading && !error && tracks.length === 0" class="rounded-3xl border border-dashed border-white/15 bg-white/[0.03] px-6 py-16 text-center">
+                <div aria-hidden="true" class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-orange-400/10 text-2xl text-orange-300">♫</div>
+                <h2 class="mt-5 text-xl font-bold">Your library is ready</h2>
+                <p class="mx-auto mt-2 max-w-md text-sm leading-6 text-stone-400">Start with an audio file. We’ll add it here while it’s being prepared for playback.</p>
+                <button
+                    type="button"
+                    @click="chooseFile"
+                    :disabled="uploading"
+                    class="mt-7 rounded-xl bg-orange-400 px-6 py-3 font-bold text-stone-950 transition hover:bg-orange-300 focus:outline-none focus:ring-2 focus:ring-orange-200 focus:ring-offset-2 focus:ring-offset-stone-950 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                    <span x-text="uploading ? 'Uploading…' : 'Get started · upload audio'"></span>
+                </button>
+                <p class="mt-4 text-xs text-stone-500">MP3, WAV, M4A, FLAC, AAC, or OGG · up to 500 MB</p>
+            </section>
+
+            <ul x-cloak x-show="!loading && !error && tracks.length > 0 && filteredTracks.length > 0" class="space-y-3">
+                <template x-for="track in filteredTracks" :key="track.id">
+                    <li class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-stone-900 p-5 sm:px-6">
+                        <div class="min-w-0">
+                            <h2 class="truncate font-semibold text-white" x-text="track.title"></h2>
+                            <p class="mt-1 text-sm text-stone-500" x-text="`Added ${formatDate(track.created_at)}`"></p>
+                        </div>
+                        <div class="flex items-center gap-4">
+                            <span
+                                class="rounded-full px-3 py-1 text-xs font-semibold"
+                                :class="statusClass(track.status)"
+                                x-text="displayStatus(track.status)"
+                            ></span>
+                            <a
+                                x-show="track.status === 'READY'"
+                                :href="track.player_url"
+                                hx-boost="true"
+                                class="font-semibold text-orange-300 hover:text-orange-200"
+                            >Open player</a>
+                        </div>
+                    </li>
+                </template>
+            </ul>
+
+            <section
+                x-cloak
+                x-show="!loading && !error && tracks.length > 0 && filteredTracks.length === 0"
+                class="rounded-2xl border border-dashed border-white/10 px-6 py-14 text-center text-stone-400"
+            >
+                <p>No tracks in this section yet.</p>
+            </section>
+        </section>
     </div>
 
-    <section x-cloak x-show="!loading && !error && tracks.length === 0" class="rounded-3xl border border-dashed border-white/15 bg-white/[0.03] px-6 py-16 text-center">
-        <div aria-hidden="true" class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-orange-400/10 text-2xl text-orange-300">♫</div>
-        <h2 class="mt-5 text-xl font-bold">Your library is ready</h2>
-        <p class="mx-auto mt-2 max-w-md text-sm leading-6 text-stone-400">You haven’t uploaded any tracks yet. Uploading audio will be the next step.</p>
+    <section
+        x-cloak
+        x-show="uploadTrayOpen"
+        x-transition
+        class="fixed bottom-4 right-4 z-50 w-[calc(100%-2rem)] max-w-md rounded-2xl border border-white/10 bg-stone-900 p-5 shadow-2xl shadow-black/50"
+        aria-live="polite"
+        aria-label="Upload status"
+    >
+        <div class="flex items-start gap-3">
+            <div class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-orange-400/10 text-orange-300" aria-hidden="true">
+                <span x-show="uploading">↑</span>
+                <span x-show="!uploading && uploadError" class="text-rose-300">!</span>
+                <span x-show="!uploading && uploadSuccess">✓</span>
+            </div>
+            <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="truncate text-sm font-semibold text-white" x-text="uploadFilename"></p>
+                        <p class="mt-1 text-xs text-stone-400" x-text="uploading ? `Uploading · ${uploadProgress}%` : (uploadError ? 'Upload failed' : uploadSuccess)"></p>
+                    </div>
+                    <button
+                        x-show="!uploading"
+                        type="button"
+                        @click="dismissUploadTray"
+                        class="rounded p-1 text-stone-500 hover:text-white"
+                        aria-label="Dismiss upload status"
+                    >×</button>
+                </div>
+                <div
+                    x-show="uploading"
+                    class="mt-3 h-2 overflow-hidden rounded-full bg-stone-800"
+                    role="progressbar"
+                    :aria-valuenow="uploadProgress"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    :aria-label="`Uploading ${uploadFilename}`"
+                >
+                    <div class="h-full rounded-full bg-orange-400 transition-[width]" :style="`width: ${uploadProgress}%`"></div>
+                </div>
+                <p x-show="uploadError" x-text="uploadError" class="mt-2 text-sm text-rose-300" role="alert"></p>
+            </div>
+        </div>
     </section>
-
-    <ul x-cloak x-show="!loading && !error && tracks.length > 0" class="divide-y divide-white/10 overflow-hidden rounded-2xl border border-white/10 bg-stone-900">
-        <template x-for="track in tracks" :key="track.id">
-            <li class="flex flex-wrap items-center justify-between gap-4 p-5 sm:px-6">
-                <div class="min-w-0">
-                    <h2 class="truncate font-semibold text-white" x-text="track.title"></h2>
-                    <p class="mt-1 text-sm text-stone-500" x-text="`Added ${formatDate(track.created_at)}`"></p>
-                </div>
-                <div class="flex items-center gap-4">
-                    <span
-                        class="rounded-full px-3 py-1 text-xs font-semibold"
-                        :class="statusClass(track.status)"
-                        x-text="track.status"
-                    ></span>
-                    <a
-                        :href="track.player_url"
-                        class="font-semibold text-orange-300 hover:text-orange-200"
-                    >Open player</a>
-                </div>
-            </li>
-        </template>
-    </ul>
 </main>
-{% endblock %}
-
-{% block page_scripts %}
-    <script defer src="{% static 'web/library.js' %}"></script>
 {% endblock %}

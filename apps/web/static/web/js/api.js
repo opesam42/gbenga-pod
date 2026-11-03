@@ -86,10 +86,97 @@
         return data;
     }
 
+    async function uploadAttempt(url, formData, config, onProgress) {
+        const csrfResponse = await fetch(config.csrfUrl, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+        });
+        const csrfData = await readResponse(csrfResponse);
+        if (!csrfResponse.ok || !csrfData?.csrfToken) {
+            throw new ApiError(csrfResponse.status, csrfData);
+        }
+
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url);
+            xhr.withCredentials = true;
+            xhr.setRequestHeader('Accept', 'application/json');
+            xhr.setRequestHeader('X-CSRFToken', csrfData.csrfToken);
+
+            xhr.upload.addEventListener('progress', (event) => {
+                if (event.lengthComputable) {
+                    onProgress(Math.round((event.loaded / event.total) * 100));
+                }
+            });
+
+            xhr.addEventListener('load', () => {
+                let data = null;
+                try {
+                    data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+                } catch {
+                    data = null;
+                }
+
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    resolve(data);
+                } else {
+                    reject(new ApiError(xhr.status, data));
+                }
+            });
+
+            xhr.addEventListener('error', () => {
+                reject(new Error('Network error while uploading the file.'));
+            });
+            xhr.addEventListener('abort', () => {
+                reject(new Error('Upload was cancelled.'));
+            });
+            xhr.send(formData);
+        });
+    }
+
+    async function upload(url, formData, config, onProgress) {
+        try {
+            return await uploadAttempt(url, formData, config, onProgress);
+        } catch (error) {
+            if (!(error instanceof ApiError) || error.status !== 401 || !config.refreshUrl) {
+                throw error;
+            }
+
+            try {
+                await request(
+                    config.refreshUrl,
+                    { method: 'POST' },
+                    config,
+                    false,
+                );
+            } catch (refreshError) {
+                if (config.logoutUrl) {
+                    try {
+                        await request(
+                            config.logoutUrl,
+                            { method: 'POST' },
+                            config,
+                            false,
+                        );
+                    } catch (logoutError) {
+                        console.error('Could not clear the expired auth cookies.', logoutError);
+                    }
+                }
+                throw error;
+            }
+
+            return uploadAttempt(url, formData, config, onProgress);
+        }
+    }
+
     window.podcastApi = {
         ApiError,
         request(url, options = {}, config = {}) {
             return request(url, options, config, options.auth !== false);
+        },
+        upload(url, formData, config = {}, onProgress = () => {}) {
+            return upload(url, formData, config, onProgress);
         },
     };
 })();
