@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
+from django.urls import reverse
 from rest_framework.test import APIRequestFactory
 
 from media_ingestion.models import AudioTrack
@@ -180,6 +181,27 @@ class AudioTrackUploadSerializerTests(TestCase):
             AudioTrack.objects.filter(pk=response.data['id']).exists()
         )
 
+    @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
+    def test_upload_view_attaches_authenticated_user(self, _mock_magic):
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.create_user(
+            email='uploader@example.com',
+            password='password123',
+        )
+        request = APIRequestFactory().post(
+            '/tracks/upload/',
+            {'title': 'User track', 'file': self.make_upload()},
+            format='multipart',
+        )
+        request.user = user
+
+        response = AudioTrackUploadView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        track = AudioTrack.objects.get(pk=response.data['id'])
+        self.assertEqual(track.user, user)
+
+
 
 class AudioTrackProcessingTaskTests(TestCase):
     def setUp(self):
@@ -221,3 +243,73 @@ class AudioTrackProcessingTaskTests(TestCase):
             },
         )
         self.assertIsNotNone(self.track.processed_at)
+
+
+class AudioPlayerTests(TestCase):
+    def setUp(self):
+        self.track = AudioTrack.objects.create(
+            title='Player test',
+            status=AudioTrack.StatusChoices.PENDING,
+            staging_file_path='original_audio/player-test.wav',
+        )
+
+    def test_player_page_renders_frontend_and_api_url(self):
+        response = self.client.get(
+            reverse('audio-player', kwargs={'track_id': self.track.pk})
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-playback-api-url="/api/v1/tracks/')
+        self.assertContains(response, 'player/player.js')
+
+    def test_pending_track_playback_response_has_no_manifest(self):
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': self.track.pk},
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                'id': str(self.track.pk),
+                'title': 'Player test',
+                'status': AudioTrack.StatusChoices.PENDING,
+                'manifest_url': None,
+            },
+        )
+
+    @patch(
+        'media_ingestion.views.default_storage.url',
+        return_value='/media/hls/player-test/master.m3u8',
+    )
+    def test_ready_track_playback_response_contains_storage_url(self, mock_url):
+        self.track.status = AudioTrack.StatusChoices.READY
+        self.track.hls_manifest_path = 'hls/player-test/master.m3u8'
+        self.track.save(update_fields=['status', 'hls_manifest_path'])
+
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': self.track.pk},
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()['manifest_url'],
+            '/media/hls/player-test/master.m3u8',
+        )
+        mock_url.assert_called_once_with('hls/player-test/master.m3u8')
+
+    def test_unknown_track_playback_returns_404(self):
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': '00000000-0000-0000-0000-000000000000'},
+            )
+        )
+
+        self.assertEqual(response.status_code, 404)

@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 
 
@@ -15,6 +16,14 @@ class AudioTrack(models.Model):
         primary_key=True,
         default=uuid.uuid4,
         editable=False,
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='tracks',
+        null=True,
+        blank=True,
+        help_text='The user who uploaded this audio track.',
     )
     title = models.CharField(max_length=255)
     status = models.CharField(

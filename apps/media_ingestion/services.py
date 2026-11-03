@@ -10,9 +10,10 @@ from media_ingestion.tasks import process_audio_track
 logger = logging.getLogger(__name__)
 
 
-def handle_audio_upload(*, file_obj, title: str | None = None) -> AudioTrack:
+def handle_audio_upload(*, file_obj, title: str | None = None, user=None) -> AudioTrack:
     """Store an uploaded audio file and create its initial track record."""
     track = AudioTrack.objects.create(
+        user=user,
         title=title or file_obj.name,
         status=AudioTrack.StatusChoices.UPLOADING,
     )

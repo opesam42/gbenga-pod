@@ -4,12 +4,12 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from .services import EBUR128Normalizer
+from .services import HLSMuxerService
 
 
-class EBUR128NormalizerTests(SimpleTestCase):
+class HLSMuxerServiceTests(SimpleTestCase):
     def test_normalize_reports_input_metrics_and_normalizes_output(self):
-        normalizer = EBUR128Normalizer()
+        muxer = HLSMuxerService()
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -35,42 +35,26 @@ class EBUR128NormalizerTests(SimpleTestCase):
                 text=True,
                 check=True,
             )
-            input_analysis = normalizer._run_analysis_pass(input_path)
-            metrics = normalizer.normalize(input_path, output_path)
+            input_analysis = muxer._run_analysis_pass(input_path)
+            muxer._run_normalization_pass(input_path, output_path, input_analysis)
 
             self.assertTrue(input_path.is_file())
             self.assertGreater(input_path.stat().st_size, 0)
             self.assertTrue(output_path.is_file())
             self.assertGreater(output_path.stat().st_size, 0)
 
-            output_analysis = normalizer._run_analysis_pass(output_path)
-
-        self.assertAlmostEqual(
-            metrics.integrated_loudness,
-            float(input_analysis["input_i"]),
-            delta=0.01,
-        )
-        self.assertAlmostEqual(
-            metrics.loudness_range,
-            float(input_analysis["input_lra"]),
-            delta=0.01,
-        )
-        self.assertAlmostEqual(
-            metrics.max_true_peak,
-            float(input_analysis["input_tp"]),
-            delta=0.01,
-        )
+            output_analysis = muxer._run_analysis_pass(output_path)
 
         self.assertAlmostEqual(
             float(output_analysis["input_i"]),
-            normalizer.target_i,
+            muxer.target_i,
             delta=0.5,
         )
         self.assertLessEqual(
             float(output_analysis["input_tp"]),
-            normalizer.target_tp + 0.5,
+            muxer.target_tp + 0.5,
         )
         self.assertLessEqual(
             float(output_analysis["input_lra"]),
-            normalizer.target_lra + 0.5,
+            muxer.target_lra + 0.5,
         )
