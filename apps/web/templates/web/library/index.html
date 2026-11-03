@@ -1,0 +1,82 @@
+{% extends "web/base.html" %}
+{% load static %}
+
+{% block title %}Your library · Podwave{% endblock %}
+
+{% block content %}
+<main
+    id="library-page"
+    class="mx-auto min-h-screen max-w-6xl px-4 py-8 sm:px-6 lg:px-8"
+    x-data="trackLibrary"
+    data-csrf-url="{{ csrf_api_url }}"
+    data-tracks-url="{{ tracks_api_url }}"
+    data-current-user-url="{{ current_user_api_url }}"
+    data-refresh-url="{{ refresh_api_url }}"
+    data-logout-url="{{ logout_api_url }}"
+    data-auth-url="{{ auth_url }}"
+>
+    <header class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
+        <a href="/library/" class="text-sm font-black uppercase tracking-[0.3em] text-orange-300">Podwave</a>
+        <div class="flex items-center gap-4">
+            <p class="text-sm text-stone-300" x-show="user" x-text="user?.email"></p>
+            <button
+                type="button"
+                @click="logout"
+                :disabled="loggingOut"
+                class="rounded-lg border border-white/15 px-4 py-2 text-sm font-semibold text-stone-200 transition hover:border-orange-300 hover:text-orange-200 disabled:opacity-50"
+            >
+                <span x-text="loggingOut ? 'Signing out…' : 'Sign out'"></span>
+            </button>
+        </div>
+    </header>
+
+    <section class="py-12">
+        <p class="text-sm font-semibold uppercase tracking-[0.22em] text-orange-300">Your listening space</p>
+        <div class="mt-3 flex flex-wrap items-end justify-between gap-4">
+            <div>
+                <h1 class="text-4xl font-black tracking-tight sm:text-5xl">Your library</h1>
+                <p class="mt-3 max-w-xl text-stone-400">Your uploaded tracks and their processing status will show up here.</p>
+            </div>
+            <span class="rounded-full border border-white/10 px-4 py-2 text-sm text-stone-300" x-text="`${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`"></span>
+        </div>
+    </section>
+
+    <p x-cloak x-show="loading" class="py-12 text-center text-stone-400" role="status">Loading your library…</p>
+    <div x-cloak x-show="error" class="rounded-2xl border border-rose-400/20 bg-rose-400/10 p-5 text-rose-200" role="alert">
+        <p x-text="error"></p>
+        <button type="button" @click="load" class="mt-3 font-semibold underline">Try again</button>
+    </div>
+
+    <section x-cloak x-show="!loading && !error && tracks.length === 0" class="rounded-3xl border border-dashed border-white/15 bg-white/[0.03] px-6 py-16 text-center">
+        <div aria-hidden="true" class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-orange-400/10 text-2xl text-orange-300">♫</div>
+        <h2 class="mt-5 text-xl font-bold">Your library is ready</h2>
+        <p class="mx-auto mt-2 max-w-md text-sm leading-6 text-stone-400">You haven’t uploaded any tracks yet. Uploading audio will be the next step.</p>
+    </section>
+
+    <ul x-cloak x-show="!loading && !error && tracks.length > 0" class="divide-y divide-white/10 overflow-hidden rounded-2xl border border-white/10 bg-stone-900">
+        <template x-for="track in tracks" :key="track.id">
+            <li class="flex flex-wrap items-center justify-between gap-4 p-5 sm:px-6">
+                <div class="min-w-0">
+                    <h2 class="truncate font-semibold text-white" x-text="track.title"></h2>
+                    <p class="mt-1 text-sm text-stone-500" x-text="`Added ${formatDate(track.created_at)}`"></p>
+                </div>
+                <div class="flex items-center gap-4">
+                    <span
+                        class="rounded-full px-3 py-1 text-xs font-semibold"
+                        :class="statusClass(track.status)"
+                        x-text="track.status"
+                    ></span>
+                    <a
+                        :href="track.player_url"
+                        class="font-semibold text-orange-300 hover:text-orange-200"
+                    >Open player</a>
+                </div>
+            </li>
+        </template>
+    </ul>
+</main>
+{% endblock %}
+
+{% block page_scripts %}
+    <script defer src="{% static 'web/library.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "web/base.html" %}
+{% load static %}
+
+{% block title %}Podcast player · Podwave{% endblock %}
+
+{% block content %}
+<main
+    id="player"
+    data-playback-api-url="{{ playback_api_url }}"
+    class="mx-auto min-h-screen max-w-3xl px-6 py-16"
+>
+    <a href="{% url 'web:track-library' %}" class="text-sm font-semibold text-orange-300 hover:text-orange-200">← Your library</a>
+    <section class="mt-10 rounded-3xl border border-white/10 bg-stone-900 p-8 shadow-xl shadow-black/20">
+        <p class="text-xs font-bold uppercase tracking-[0.24em] text-orange-300">Now playing</p>
+        <h1 id="track-title" class="mt-3 text-3xl font-black">Podcast player</h1>
+        <p id="track-status" role="status" class="mt-3 text-stone-400">Loading track…</p>
+        <audio id="audio-player" class="mt-8 w-full" controls preload="none" hidden></audio>
+    </section>
+</main>
+{% endblock %}
+
+{% block page_scripts %}
+    <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+    <script defer src="{% static 'web/player.js' %}"></script>
+{% endblock %}

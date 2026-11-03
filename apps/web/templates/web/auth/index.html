@@ -1,0 +1,136 @@
+{% extends "web/base.html" %}
+{% load static %}
+
+{% block title %}Sign in · Podwave{% endblock %}
+
+{% block content %}
+<main
+    id="auth-page"
+    class="relative isolate flex min-h-screen items-center justify-center overflow-hidden px-4 py-12 sm:px-6"
+    x-data="authPage"
+    data-csrf-url="{{ csrf_api_url }}"
+    data-register-url="{{ register_api_url }}"
+    data-login-url="{{ login_api_url }}"
+    data-refresh-url="{{ refresh_api_url }}"
+    data-logout-url="{{ logout_api_url }}"
+    data-current-user-url="{{ current_user_api_url }}"
+    data-library-url="{{ library_url }}"
+>
+    <div aria-hidden="true" class="absolute inset-0 -z-10 overflow-hidden">
+        <div class="absolute -left-32 -top-32 h-96 w-96 rounded-full bg-orange-500/20 blur-3xl"></div>
+        <div class="absolute -bottom-40 -right-20 h-[30rem] w-[30rem] rounded-full bg-amber-300/10 blur-3xl"></div>
+    </div>
+
+    <section class="grid w-full max-w-5xl overflow-hidden rounded-3xl border border-white/10 bg-stone-900/90 shadow-2xl shadow-black/40 lg:grid-cols-[1fr_0.9fr]">
+        <div class="hidden flex-col justify-between bg-gradient-to-br from-orange-500 via-amber-500 to-rose-500 p-10 text-stone-950 lg:flex">
+            <a href="/" class="text-sm font-black uppercase tracking-[0.3em]">Podwave</a>
+            <div>
+                <p class="mb-4 text-sm font-bold uppercase tracking-[0.24em]">Your next listen starts here</p>
+                <h1 class="max-w-md text-5xl font-black leading-[1.05]">A home for the voices you love.</h1>
+                <p class="mt-6 max-w-sm text-base leading-7 text-stone-900/80">Upload, process, and listen to your audio in one simple place.</p>
+            </div>
+            <p class="text-sm font-medium text-stone-900/70">Sign in to pick up where you left off.</p>
+        </div>
+
+        <div class="p-6 sm:p-10 lg:p-12">
+            <div class="mb-9 flex items-center justify-between">
+                <a href="/" class="text-sm font-black uppercase tracking-[0.3em] text-orange-300 lg:hidden">Podwave</a>
+                <span class="ml-auto rounded-full border border-white/10 px-3 py-1 text-xs text-stone-400">Audio, in your corner</span>
+            </div>
+
+            <div x-cloak x-show="checkingSession" class="py-16 text-center text-stone-400" role="status">
+                Checking your session…
+            </div>
+
+            <div x-cloak x-show="!checkingSession">
+                <div class="mb-8">
+                    <p class="mb-2 text-sm font-semibold uppercase tracking-[0.2em] text-orange-300" x-text="mode === 'login' ? 'Welcome back' : 'Get started'"></p>
+                    <h2 class="text-3xl font-bold tracking-tight" x-text="mode === 'login' ? 'Sign in to Podwave' : 'Create your account'"></h2>
+                    <p class="mt-2 text-sm text-stone-400" x-text="mode === 'login' ? 'Your audio library is waiting.' : 'Make a home for the audio you want to keep.'"></p>
+                </div>
+
+                <form @submit.prevent="submit" novalidate class="space-y-5">
+                    <div>
+                        <label for="email" class="mb-2 block text-sm font-medium text-stone-200">Email</label>
+                        <input
+                            id="email"
+                            name="email"
+                            type="email"
+                            autocomplete="email"
+                            required
+                            x-model.trim="email"
+                            @input="clearFieldError('email')"
+                            :aria-invalid="Boolean(errors.email)"
+                            aria-describedby="email-error"
+                            class="w-full rounded-xl border border-white/10 bg-stone-950 px-4 py-3 text-white outline-none transition placeholder:text-stone-600 focus:border-orange-400 focus:ring-2 focus:ring-orange-400/20"
+                            placeholder="you@example.com"
+                        >
+                        <p id="email-error" class="mt-2 text-sm text-rose-300" x-show="errors.email" x-text="errors.email" role="alert"></p>
+                    </div>
+
+                    <div>
+                        <label for="password" class="mb-2 block text-sm font-medium text-stone-200">Password</label>
+                        <input
+                            id="password"
+                            name="password"
+                            type="password"
+                            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+                            required
+                            x-model="password"
+                            @input="clearFieldError('password')"
+                            :aria-invalid="Boolean(errors.password)"
+                            aria-describedby="password-error"
+                            class="w-full rounded-xl border border-white/10 bg-stone-950 px-4 py-3 text-white outline-none transition placeholder:text-stone-600 focus:border-orange-400 focus:ring-2 focus:ring-orange-400/20"
+                            placeholder="Enter your password"
+                        >
+                        <p id="password-error" class="mt-2 text-sm text-rose-300" x-show="errors.password" x-text="errors.password" role="alert"></p>
+                    </div>
+
+                    <div x-show="mode === 'register'" x-transition>
+                        <label for="confirm-password" class="mb-2 block text-sm font-medium text-stone-200">Confirm password</label>
+                        <input
+                            id="confirm-password"
+                            name="confirm_password"
+                            type="password"
+                            autocomplete="new-password"
+                            :required="mode === 'register'"
+                            x-model="confirmPassword"
+                            @input="clearFieldError('confirm_password')"
+                            :aria-invalid="Boolean(errors.confirm_password)"
+                            aria-describedby="confirm-password-error"
+                            class="w-full rounded-xl border border-white/10 bg-stone-950 px-4 py-3 text-white outline-none transition placeholder:text-stone-600 focus:border-orange-400 focus:ring-2 focus:ring-orange-400/20"
+                            placeholder="Enter your password again"
+                        >
+                        <p id="confirm-password-error" class="mt-2 text-sm text-rose-300" x-show="errors.confirm_password" x-text="errors.confirm_password" role="alert"></p>
+                    </div>
+
+                    <p x-show="formError" x-text="formError" class="rounded-xl border border-rose-400/20 bg-rose-400/10 px-4 py-3 text-sm text-rose-200" role="alert"></p>
+
+                    <button
+                        type="submit"
+                        :disabled="submitting"
+                        class="flex w-full items-center justify-center rounded-xl bg-orange-400 px-4 py-3 font-bold text-stone-950 transition hover:bg-orange-300 focus:outline-none focus:ring-2 focus:ring-orange-200 focus:ring-offset-2 focus:ring-offset-stone-900 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                        <span x-show="!submitting" x-text="mode === 'login' ? 'Sign in' : 'Create account'"></span>
+                        <span x-show="submitting" x-cloak>Working…</span>
+                    </button>
+                </form>
+
+                <p class="mt-7 text-center text-sm text-stone-400">
+                    <span x-text="mode === 'login' ? 'New to Podwave?' : 'Already have an account?'"></span>
+                    <button
+                        type="button"
+                        @click="toggleMode"
+                        class="ml-1 font-semibold text-orange-300 hover:text-orange-200 focus:outline-none focus:underline"
+                        x-text="mode === 'login' ? 'Create an account' : 'Sign in'"
+                    ></button>
+                </p>
+            </div>
+        </div>
+    </section>
+</main>
+{% endblock %}
+
+{% block page_scripts %}
+    <script defer src="{% static 'web/auth.js' %}"></script>
+{% endblock %}

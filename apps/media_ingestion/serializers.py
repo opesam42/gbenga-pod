@@ -2,6 +2,7 @@ import os
 
 import magic
 from django.conf import settings
+from django.urls import reverse
 from rest_framework import serializers
 from media_ingestion.models import AudioTrack
 
@@ -57,3 +58,14 @@ class AudioTrackUploadSerializer(serializers.ModelSerializer):
             )
 
         return value
+
+
+class AudioTrackListSerializer(serializers.ModelSerializer):
+    player_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AudioTrack
+        fields = ('id', 'title', 'status', 'created_at', 'updated_at', 'player_url')
+
+    def get_player_url(self, track):
+        return reverse('web:audio-player', kwargs={'track_id': track.pk})

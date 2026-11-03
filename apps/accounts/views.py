@@ -123,9 +123,11 @@ class CookieTokenRefreshView(APIView):
 
 
 class LogoutView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request):
+        enforce_csrf(request._request)
         response = Response({'detail': 'Logged out.'}, status=status.HTTP_200_OK)
         clear_auth_cookies(response)
         return response

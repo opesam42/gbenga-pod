@@ -6,13 +6,63 @@ from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
-from rest_framework.test import APIRequestFactory
+from rest_framework import status
+from rest_framework.test import (
+    APIClient,
+    APIRequestFactory,
+    APITestCase,
+    force_authenticate,
+)
 
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import AudioTrackUploadSerializer
 from media_ingestion.services import handle_audio_upload
 from media_ingestion.tasks import process_audio_track
 from media_ingestion.views import AudioTrackUploadView
+
+
+class AudioTrackListApiTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            email='library-owner@example.com',
+            password='StrongPassword123!',
+        )
+        self.other_user = user_model.objects.create_user(
+            email='another-user@example.com',
+            password='StrongPassword123!',
+        )
+        self.url = reverse('media_ingestion:track-list')
+
+    def make_track(self, *, user, title):
+        return AudioTrack.objects.create(
+            user=user,
+            title=title,
+            staging_file_path=f'original_audio/{title}.mp3',
+        )
+
+    def test_list_returns_only_authenticated_users_tracks(self):
+        owned_track = self.make_track(user=self.user, title='Owned track')
+        self.make_track(user=self.other_user, title='Other track')
+        self.make_track(user=None, title='Anonymous track')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in response.data], [str(owned_track.pk)])
+        self.assertEqual(response.data[0]['title'], 'Owned track')
+        self.assertEqual(
+            response.data[0]['player_url'],
+            reverse('web:audio-player', kwargs={'track_id': owned_track.pk}),
+        )
+
+    def test_list_requires_authentication(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class AudioTrackUploadSerializerTests(TestCase):
@@ -193,7 +243,7 @@ class AudioTrackUploadSerializerTests(TestCase):
             {'title': 'User track', 'file': self.make_upload()},
             format='multipart',
         )
-        request.user = user
+        force_authenticate(request, user=user)
 
         response = AudioTrackUploadView.as_view()(request)
 
@@ -255,12 +305,12 @@ class AudioPlayerTests(TestCase):
 
     def test_player_page_renders_frontend_and_api_url(self):
         response = self.client.get(
-            reverse('audio-player', kwargs={'track_id': self.track.pk})
+            reverse('web:audio-player', kwargs={'track_id': self.track.pk})
         )
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-playback-api-url="/api/v1/tracks/')
-        self.assertContains(response, 'player/player.js')
+        self.assertContains(response, 'web/player.js')
 
     def test_pending_track_playback_response_has_no_manifest(self):
         response = self.client.get(

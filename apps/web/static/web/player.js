@@ -7,6 +7,7 @@
     async function loadTrack() {
         try {
             const response = await fetch(player.dataset.playbackApiUrl, {
+                credentials: 'same-origin',
                 headers: { Accept: 'application/json' },
             });
 

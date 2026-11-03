@@ -1,27 +1,29 @@
 from django.core.files.storage import default_storage
 from django.shortcuts import get_object_or_404
-from django.urls import reverse
-from django.views.generic import TemplateView
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from media_ingestion.models import AudioTrack
-from media_ingestion.serializers import AudioTrackUploadSerializer
+from media_ingestion.serializers import AudioTrackListSerializer, AudioTrackUploadSerializer
 from media_ingestion.services import handle_audio_upload
 
 
-class AudioPlayerPageView(TemplateView):
-    template_name = 'player/index.html'
+class AudioTrackListView(APIView):
+    permission_classes = [IsAuthenticated]
 
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['playback_api_url'] = reverse(
-            'media_ingestion:track-playback',
-            kwargs={'track_id': self.kwargs['track_id']},
+    def get(self, request):
+        tracks = AudioTrack.objects.filter(user=request.user).order_by(
+            '-created_at', '-id'
         )
-        return context
+        serializer = AudioTrackListSerializer(
+            tracks,
+            many=True,
+            context={'request': request},
+        )
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 class AudioTrackUploadView(APIView):
