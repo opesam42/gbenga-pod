@@ -1,13 +1,81 @@
 import subprocess
 import tempfile
+from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .services import HLSMuxerService
+from .services import AudioProcessingError, HLSMuxerService, is_mp3_audio_file
 
 
 class HLSMuxerServiceTests(SimpleTestCase):
+    @patch("processing_engine.services.subprocess.run")
+    def test_command_runner_returns_both_streams(self, mock_run):
+        process_result = subprocess.CompletedProcess(
+            args=["ffprobe"],
+            returncode=0,
+            stdout='{"streams":[]}',
+            stderr="",
+        )
+        mock_run.return_value = process_result
+
+        result = HLSMuxerService._execute_cmd(
+            ["ffprobe", "-of", "json", "source.mp3"],
+            timeout=10.0,
+            check=False,
+        )
+
+        self.assertIs(result, process_result)
+        self.assertEqual(result.stdout, '{"streams":[]}')
+        self.assertEqual(result.stderr, "")
+        self.assertFalse(mock_run.call_args.kwargs["check"])
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 10.0)
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_command_runner_raises_on_nonzero_checked_exit(self, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["ffmpeg"],
+            returncode=1,
+            stdout="",
+            stderr="transcoding failed",
+        )
+
+        with self.assertRaisesRegex(AudioProcessingError, "FFmpeg execution failed"):
+            HLSMuxerService._execute_cmd(["ffmpeg", "-i", "source.mp3"])
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_mp3_probe_accepts_an_mp3_audio_stream(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"audio","codec_name":"mp3"}]}',
+            stderr="",
+        )
+
+        self.assertTrue(is_mp3_audio_file(Path("/tmp/source.mp3")))
+        command = mock_run.call_args.args[0]
+        self.assertEqual(command[0], "ffprobe")
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 30.0)
+        self.assertTrue(mock_run.call_args.kwargs["check"] is False)
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_mp3_probe_rejects_non_mp3_stream(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"audio","codec_name":"aac"}]}',
+            stderr="",
+        )
+
+        self.assertFalse(is_mp3_audio_file(Path("/tmp/source.mp3")))
+
+    @patch(
+        "processing_engine.services.subprocess.run",
+        side_effect=subprocess.TimeoutExpired("ffprobe", 30.0),
+    )
+    def test_mp3_probe_surfaces_timeout(self, _mock_run):
+        with self.assertRaisesRegex(AudioProcessingError, "timed out"):
+            is_mp3_audio_file(Path("/tmp/source.mp3"))
+
     def test_normalize_reports_input_metrics_and_normalizes_output(self):
         muxer = HLSMuxerService()
 

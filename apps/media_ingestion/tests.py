@@ -233,6 +233,30 @@ class AudioTrackUploadSerializerTests(TestCase):
         self.assertIn('mime type', str(serializer.errors['file']).lower())
         _mock_magic.assert_called_once()
 
+    @patch(
+        'media_ingestion.serializers.magic.from_buffer',
+        return_value='application/octet-stream',
+    )
+    def test_octet_stream_mp3_is_accepted_for_async_validation(self, _mock_magic):
+        audio_content = b'valid mp3 content'
+        uploaded_file = self.make_upload(content=audio_content)
+        serializer = AudioTrackUploadSerializer(data={'file': uploaded_file})
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data['file'].read(), audio_content)
+
+    @patch(
+        'media_ingestion.serializers.magic.from_buffer',
+        return_value='application/octet-stream',
+    )
+    def test_octet_stream_non_mp3_is_still_rejected(self, _mock_magic):
+        serializer = AudioTrackUploadSerializer(
+            data={'file': self.make_upload(name='source.wav')}
+        )
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('mime type', str(serializer.errors['file']).lower())
+
     @patch('media_ingestion.services.save_to_storage')
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
     def test_upload_failure_marks_track_failed_and_removes_partial_file(
@@ -346,6 +370,43 @@ class AudioTrackProcessingTaskTests(TestCase):
             },
         )
         self.assertIsNotNone(self.track.processed_at)
+
+    @patch('media_ingestion.tasks.HLSMuxerService.process_track')
+    @patch('media_ingestion.tasks.is_mp3_audio_file', return_value=True)
+    def test_mp3_is_probed_before_audio_processing(
+        self, mock_probe, mock_process
+    ):
+        self.track.staging_file_path = 'original_audio/task-source.mp3'
+        self.track.save(update_fields=['staging_file_path'])
+        mock_process.return_value = SimpleNamespace(
+            master_playlist_path='hls/track/master.m3u8',
+            integrated_loudness=-14.0,
+            loudness_range=5.0,
+            max_true_peak=-1.5,
+        )
+
+        process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.READY)
+        mock_probe.assert_called_once()
+        mock_process.assert_called_once()
+
+    @patch('media_ingestion.tasks.HLSMuxerService.process_track')
+    @patch('media_ingestion.tasks.is_mp3_audio_file', return_value=False)
+    def test_invalid_mp3_is_marked_failed_before_audio_processing(
+        self, mock_probe, mock_process
+    ):
+        self.track.staging_file_path = 'original_audio/task-source.mp3'
+        self.track.save(update_fields=['staging_file_path'])
+
+        process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertIn('valid MP3 audio stream', self.track.error_log)
+        mock_probe.assert_called_once()
+        mock_process.assert_not_called()
 
 
 class AudioPlayerTests(TestCase):

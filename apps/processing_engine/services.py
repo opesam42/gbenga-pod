@@ -11,9 +11,50 @@ logger = logging.getLogger(__name__)
 
 
 class AudioProcessingError(Exception):
-    """Domain exception raised when FFmpeg process execution or parsing fails."""
+    """Domain exception raised when media command execution or parsing fails."""
 
     pass
+
+
+def is_mp3_audio_file(audio_path: Path, timeout: float = 30.0) -> bool:
+    """Return whether ffprobe finds an MP3 audio stream in the file."""
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name",
+        "-of",
+        "json",
+        str(audio_path),
+    ]
+
+    result = HLSMuxerService._execute_cmd(
+        command,
+        timeout=timeout,
+        check=False,
+    )
+
+    if result.returncode != 0:
+        logger.info("ffprobe could not inspect uploaded audio: %s", result.stderr.strip())
+        return False
+
+    try:
+        probe_result = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        message = "ffprobe returned invalid JSON while inspecting uploaded audio."
+        logger.error(message)
+        raise AudioProcessingError(message) from exc
+
+    streams = probe_result.get("streams", []) if isinstance(probe_result, dict) else []
+    if not isinstance(streams, list):
+        return False
+
+    return any(
+        stream.get("codec_type") == "audio" and stream.get("codec_name") == "mp3"
+        for stream in streams
+        if isinstance(stream, dict)
+    )
 
 
 @dataclass
@@ -38,11 +79,18 @@ class HLSMuxerService:
         self.target_lra = target_lra
         self.segment_duration = segment_duration
 
-    def _execute_cmd(self, cmd: list[str], timeout: float = 300.0) -> str:
+    @staticmethod
+    def _execute_cmd(
+        cmd: list[str],
+        timeout: float = 300.0,
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
         """Low-level execution boundary.
 
         Executes CLI binaries, enforces timeouts, captures outputs, and translates
-        low-level subprocess errors into domain exceptions.
+        missing binaries, timeouts, and optionally nonzero exit codes into domain
+        exceptions.
         """
         try:
             result = subprocess.run(
@@ -50,31 +98,35 @@ class HLSMuxerService:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                check=True,
+                check=False,
                 timeout=timeout,
             )
-            return result.stderr
 
         except FileNotFoundError as exc:
             msg = f"System binary '{cmd[0]}' is missing from system PATH."
             logger.critical(msg)
             raise AudioProcessingError(msg) from exc
 
-        except subprocess.CalledProcessError as exc:
-            msg = (
-                f"Command '{cmd[0]}' failed with exit code {exc.returncode}.\n"
-                f"Stderr output:\n{exc.stderr}"
-            )
-            logger.error(msg)
-            raise AudioProcessingError(
-                f"FFmpeg execution failed: {exc.stderr.strip()}"
-            ) from exc
-
         except subprocess.TimeoutExpired as exc:
             msg = f"Command '{cmd[0]}' timed out after {exc.timeout} seconds."
             logger.error(msg)
             raise AudioProcessingError(msg) from exc
 
+        if check and result.returncode != 0:
+            msg = (
+                f"Command '{cmd[0]}' failed with exit code {result.returncode}.\n"
+                f"Stderr output:\n{result.stderr}"
+            )
+            logger.error(msg)
+            if cmd[0] == "ffmpeg":
+                raise AudioProcessingError(
+                    f"FFmpeg execution failed: {result.stderr.strip()}"
+                )
+            raise AudioProcessingError(
+                f"Command '{cmd[0]}' execution failed: {result.stderr.strip()}"
+            )
+
+        return result
     def _run_analysis_pass(self, audio_path: Path) -> dict:
         """Pass 1: Measure raw input acoustics without altering the file."""
         cmd = [
@@ -89,7 +141,7 @@ class HLSMuxerService:
             "-",
         ]
 
-        stderr_output = self._execute_cmd(cmd, timeout=120.0)
+        stderr_output = self._execute_cmd(cmd, timeout=120.0).stderr
 
         json_start = stderr_output.find("{")
         json_end = stderr_output.rfind("}") + 1

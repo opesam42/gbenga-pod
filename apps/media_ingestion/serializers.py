@@ -53,6 +53,9 @@ class AudioTrackUploadSerializer(serializers.ModelSerializer):
             value.seek(0)
 
         if mime_type not in settings.ALLOWED_MIME_TYPES:
+            if mime_type == 'application/octet-stream' and ext == '.mp3':
+                return value
+
             raise serializers.ValidationError(
                 f"Detected invalid binary MIME type '{mime_type}'. File contents do not match valid audio format."
             )
