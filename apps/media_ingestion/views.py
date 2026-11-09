@@ -49,8 +49,13 @@ class AudioTrackUploadView(APIView):
 
 
 class AudioTrackPlaybackView(APIView):
+    permission_classes = [IsAuthenticated]
     def get(self, request, track_id):
-        track = get_object_or_404(AudioTrack, pk=track_id)
+        track = get_object_or_404(
+            AudioTrack, 
+            pk=track_id,
+            user=request.user,
+        )
         can_play = (
             track.status == AudioTrack.StatusChoices.READY
             and bool(track.hls_manifest_path)
@@ -58,7 +63,6 @@ class AudioTrackPlaybackView(APIView):
         manifest_url = (
             default_storage.url(track.hls_manifest_path) if can_play else None
         )
-
         return Response(
             {
                 'id': str(track.pk),

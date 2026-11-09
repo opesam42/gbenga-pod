@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     'web.apps.WebConfig',
     'media_ingestion.apps.MediaIngestionConfig',
     'processing_engine.apps.ProcessingEngineConfig',
+    'storages',
 ]
 
 MIDDLEWARE = [
@@ -202,3 +203,28 @@ JWT_COOKIE_PATH = '/'
 JWT_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = 'Lax'
+
+
+
+# Cloudflare R2 Credentials
+AWS_ACCESS_KEY_ID = os.getenv("S3_ACCESS_KEY_ID")
+AWS_SECRET_ACCESS_KEY = os.getenv("S3_SECRET_ACCESS_KEY")
+AWS_STORAGE_BUCKET_NAME = os.getenv("S3_BUCKET_NAME")
+AWS_S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL")
+
+AWS_S3_SIGNATURE_VERSION = "s3v4"
+AWS_S3_REGION_NAME = "auto"
+AWS_S3_ADDRESSING_STYLE = "path"
+AWS_QUERYSTRING_AUTH = True # allow for signed url
+AWS_QUERYSTRING_EXPIRE = 600  # 10 minutes for expiry
+
+AWS_S3_CUSTOM_DOMAIN = os.getenv("S3_CUSTOM_DOMAIN", None)
+
+STORAGES = {
+    "default": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
