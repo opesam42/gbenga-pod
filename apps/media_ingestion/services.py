@@ -1,4 +1,11 @@
 import logging
+from datetime import timedelta
+from urllib.parse import urlencode
+
+import jwt
+from django.conf import settings
+from django.utils import timezone
+
 
 from django.conf import settings
 from django.db import transaction
@@ -53,3 +60,29 @@ def handle_audio_upload(*, file_obj, title: str | None = None, user=None) -> Aud
 
     transaction.on_commit(enqueue_processing)   # add the task to queue only after the current db transaction is successfully committed
     return track
+
+
+def build_playback_manifest_url(track: AudioTrack) -> str:
+    if not settings.PLAYBACK_TOKEN_SECRET:
+        raise RuntimeError("PLAYBACK_TOKEN_SECRET is not configured")
+
+    if not settings.MEDIA_WORKER_URL:
+        raise RuntimeError("MEDIA_WORKER_URL is not configured")
+
+    expires_at = timezone.now() + timedelta(hours=1)
+
+    token = jwt.encode(
+        {
+            "track_id": str(track.pk),
+            "exp": expires_at,
+        },
+        settings.PLAYBACK_TOKEN_SECRET,
+        algorithm="HS256",
+    )
+
+    worker_url = settings.MEDIA_WORKER_URL.rstrip("/")
+
+    return (
+        f"{worker_url}/hls/{track.pk}/master.m3u8?"
+        f"{urlencode({'token': token})}"
+    )

@@ -8,8 +8,10 @@ from rest_framework.views import APIView
 
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import AudioTrackListSerializer, AudioTrackUploadSerializer
-from media_ingestion.services import handle_audio_upload
-
+from media_ingestion.services import (
+    build_playback_manifest_url,
+    handle_audio_upload,
+)
 
 class AudioTrackListView(APIView):
     permission_classes = [IsAuthenticated]
@@ -50,24 +52,30 @@ class AudioTrackUploadView(APIView):
 
 class AudioTrackPlaybackView(APIView):
     permission_classes = [IsAuthenticated]
+
     def get(self, request, track_id):
         track = get_object_or_404(
-            AudioTrack, 
+            AudioTrack,
             pk=track_id,
             user=request.user,
         )
+
         can_play = (
             track.status == AudioTrack.StatusChoices.READY
             and bool(track.hls_manifest_path)
         )
+
         manifest_url = (
-            default_storage.url(track.hls_manifest_path) if can_play else None
+            build_playback_manifest_url(track)
+            if can_play
+            else None
         )
+
         return Response(
             {
-                'id': str(track.pk),
-                'title': track.title,
-                'status': track.status,
-                'manifest_url': manifest_url,
+                "id": str(track.pk),
+                "title": track.title,
+                "status": track.status,
+                "manifest_url": manifest_url,
             }
         )

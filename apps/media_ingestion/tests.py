@@ -1,7 +1,10 @@
 import tempfile
+from datetime import timedelta
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import jwt
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -16,9 +19,88 @@ from rest_framework.test import (
 
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import AudioTrackUploadSerializer
-from media_ingestion.services import handle_audio_upload
+from media_ingestion.services import (
+    build_playback_manifest_url,
+    handle_audio_upload,
+)
 from media_ingestion.tasks import process_audio_track
 from media_ingestion.views import AudioTrackUploadView
+
+
+class PlaybackManifestUrlServiceTests(TestCase):
+    def setUp(self):
+        self.track = AudioTrack.objects.create(
+            title="Playback service test",
+            staging_file_path="original_audio/test.mp3",
+        )
+        self.secret = "test-playback-secret-0123456789abcdef"
+
+    @override_settings(
+        PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
+        MEDIA_WORKER_URL="https://media.example.test/",
+    )
+    def test_builds_worker_url_with_track_claim_and_expiration(self):
+        manifest_url = build_playback_manifest_url(self.track)
+
+        self.assertTrue(
+            manifest_url.startswith(
+                "https://media.example.test/hls/"
+                f"{self.track.pk}/master.m3u8?token="
+            )
+        )
+
+        token = manifest_url.partition("token=")[2]
+        claims = jwt.decode(
+            token,
+            self.secret,
+            algorithms=["HS256"],
+        )
+
+        self.assertEqual(claims["track_id"], str(self.track.pk))
+        now = int(time.time())
+        self.assertGreater(claims["exp"], now)
+        self.assertLessEqual(
+            claims["exp"],
+            now + int(timedelta(hours=1).total_seconds()),
+        )
+
+    @override_settings(
+        PLAYBACK_TOKEN_SECRET="",
+        MEDIA_WORKER_URL="https://media.example.test",
+    )
+    def test_raises_when_playback_secret_is_missing(self):
+        with self.assertRaisesMessage(
+            RuntimeError,
+            "PLAYBACK_TOKEN_SECRET is not configured",
+        ):
+            build_playback_manifest_url(self.track)
+
+    @override_settings(
+        PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
+        MEDIA_WORKER_URL="",
+    )
+    def test_raises_when_worker_url_is_missing(self):
+        with self.assertRaisesMessage(
+            RuntimeError,
+            "MEDIA_WORKER_URL is not configured",
+        ):
+            build_playback_manifest_url(self.track)
+
+    @override_settings(
+        PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
+        MEDIA_WORKER_URL="https://media.example.test////",
+    )
+    def test_removes_trailing_slashes_from_worker_url(self):
+        manifest_url = build_playback_manifest_url(self.track)
+
+        self.assertIn(
+            f"https://media.example.test/hls/{self.track.pk}/master.m3u8?",
+            manifest_url,
+        )
+        self.assertNotIn(
+            f"https://media.example.test////hls/{self.track.pk}",
+            manifest_url,
+        )
 
 
 class AudioTrackUploadApiTests(APITestCase):
@@ -411,10 +493,19 @@ class AudioTrackProcessingTaskTests(TestCase):
 
 class AudioPlayerTests(TestCase):
     def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        self.user = get_user_model().objects.create_user(
+            email='player@example.com',
+            password='password123',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
         self.track = AudioTrack.objects.create(
             title='Player test',
             status=AudioTrack.StatusChoices.PENDING,
             staging_file_path='original_audio/player-test.wav',
+            user=self.user,
         )
 
     def test_player_page_renders_frontend_and_api_url(self):
@@ -425,6 +516,18 @@ class AudioPlayerTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-playback-api-url="/api/v1/tracks/')
         self.assertContains(response, 'web/player.js')
+
+    def test_anonymous_playback_request_returns_401(self):
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': self.track.pk},
+            )
+        )
+
+        self.assertEqual(response.status_code, 401)
 
     def test_pending_track_playback_response_has_no_manifest(self):
         response = self.client.get(
@@ -445,11 +548,11 @@ class AudioPlayerTests(TestCase):
             },
         )
 
-    @patch(
-        'media_ingestion.views.default_storage.url',
-        return_value='/media/hls/player-test/master.m3u8',
+    @override_settings(
+        PLAYBACK_TOKEN_SECRET='test-playback-secret-0123456789abcdef',
+        MEDIA_WORKER_URL='https://media.example.test',
     )
-    def test_ready_track_playback_response_contains_storage_url(self, mock_url):
+    def test_ready_track_playback_response_contains_worker_url(self):
         self.track.status = AudioTrack.StatusChoices.READY
         self.track.hls_manifest_path = 'hls/player-test/master.m3u8'
         self.track.save(update_fields=['status', 'hls_manifest_path'])
@@ -462,11 +565,51 @@ class AudioPlayerTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json()['manifest_url'],
-            '/media/hls/player-test/master.m3u8',
+        self.assertTrue(
+            response.json()['manifest_url'].startswith(
+                'https://media.example.test/hls/'
+                f'{self.track.pk}/master.m3u8?token='
+            )
         )
-        mock_url.assert_called_once_with('hls/player-test/master.m3u8')
+
+    def test_user_cannot_access_another_users_track(self):
+        from django.contrib.auth import get_user_model
+
+        other_user = get_user_model().objects.create_user(
+            email='other-player@example.com',
+            password='password123',
+        )
+        other_track = AudioTrack.objects.create(
+            title='Other player test',
+            status=AudioTrack.StatusChoices.READY,
+            staging_file_path='original_audio/other-player-test.wav',
+            hls_manifest_path='hls/other-player-test/master.m3u8',
+            user=other_user,
+        )
+
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': other_track.pk},
+            )
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_ready_track_without_manifest_has_no_playback_url(self):
+        self.track.status = AudioTrack.StatusChoices.READY
+        self.track.hls_manifest_path = None
+        self.track.save(update_fields=['status', 'hls_manifest_path'])
+
+        response = self.client.get(
+            reverse(
+                'media_ingestion:track-playback',
+                kwargs={'track_id': self.track.pk},
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['manifest_url'])
 
     def test_unknown_track_playback_returns_404(self):
         response = self.client.get(

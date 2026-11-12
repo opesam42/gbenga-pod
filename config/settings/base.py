@@ -228,3 +228,7 @@ STORAGES = {
         "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
     },
 }
+
+# for handling the cloudflare worker which handles short-time segment audio to users
+PLAYBACK_TOKEN_SECRET = os.getenv("PLAYBACK_TOKEN_SECRET")
+MEDIA_WORKER_URL = os.getenv("MEDIA_WORKER_URL")

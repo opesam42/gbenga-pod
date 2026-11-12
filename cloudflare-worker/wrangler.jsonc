@@ -1,0 +1,11 @@
+{
+  "name": "podcast-media-worker",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-10",
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "podcast-project"
+    }
+  ]
+}
