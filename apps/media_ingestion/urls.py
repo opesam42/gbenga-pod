@@ -1,5 +1,7 @@
 from django.urls import path
 from media_ingestion.views import (
+    AudioTrackCompleteUploadView,
+    AudioTrackInitiateUploadView,
     AudioTrackListView,
     AudioTrackPlaybackView,
     AudioTrackUploadView,
@@ -10,6 +12,16 @@ app_name = 'media_ingestion'
 urlpatterns = [
     path('tracks/', AudioTrackListView.as_view(), name='track-list'),
     path('tracks/upload/', AudioTrackUploadView.as_view(), name='track-upload'),
+    path(
+        'tracks/upload/initiate/',
+        AudioTrackInitiateUploadView.as_view(),
+        name='track-upload-initiate',
+    ),
+    path(
+        'tracks/<uuid:track_id>/upload/complete/',
+        AudioTrackCompleteUploadView.as_view(),
+        name='track-upload-complete',
+    ),
     path(
         'tracks/<uuid:track_id>/playback/',
         AudioTrackPlaybackView.as_view(),

@@ -57,6 +57,57 @@ def is_mp3_audio_file(audio_path: Path, timeout: float = 30.0) -> bool:
     )
 
 
+def is_valid_audio_file(audio_path: Path, timeout: float = 30.0) -> bool:
+    """Return whether ffprobe finds a valid audio stream and no true video streams."""
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name",
+        "-of",
+        "json",
+        str(audio_path),
+    ]
+
+    result = HLSMuxerService._execute_cmd(
+        command,
+        timeout=timeout,
+        check=False,
+    )
+
+    if result.returncode != 0:
+        logger.info("ffprobe could not inspect uploaded audio: %s", result.stderr.strip())
+        return False
+
+    try:
+        probe_result = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        message = "ffprobe returned invalid JSON while inspecting uploaded audio."
+        logger.error(message)
+        raise AudioProcessingError(message) from exc
+
+    streams = probe_result.get("streams", []) if isinstance(probe_result, dict) else []
+    if not isinstance(streams, list):
+        return False
+
+    has_audio = any(
+        stream.get("codec_type") == "audio"
+        for stream in streams
+        if isinstance(stream, dict)
+    )
+
+    # Ignore static attached cover art images (mjpeg, png, bmp) commonly in audio metadata
+    has_video = any(
+        stream.get("codec_type") == "video"
+        and stream.get("codec_name") not in {"mjpeg", "png", "bmp"}
+        for stream in streams
+        if isinstance(stream, dict)
+    )
+
+    return has_audio and not has_video
+
+
 @dataclass
 class HLSProcessingResult:
     master_playlist_path: str

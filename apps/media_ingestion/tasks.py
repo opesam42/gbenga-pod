@@ -13,6 +13,7 @@ from processing_engine.services import (
     AudioProcessingError,
     HLSMuxerService,
     is_mp3_audio_file,
+    is_valid_audio_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,12 +61,15 @@ def process_audio_track(self, track_id: str) -> None:
 
             local_input_path = Path(temp_file_obj.name)
 
-        if (
-            Path(track.staging_file_path).suffix.lower() == ".mp3"
-            and not is_mp3_audio_file(local_input_path)
-        ):
+        ext = Path(track.staging_file_path).suffix.lower()
+        if ext == ".mp3":
+            if not is_mp3_audio_file(local_input_path):
+                raise AudioProcessingError(
+                    "Uploaded MP3 file does not contain a valid MP3 audio stream."
+                )
+        elif not is_valid_audio_file(local_input_path):
             raise AudioProcessingError(
-                "Uploaded MP3 file does not contain a valid MP3 audio stream."
+                f"Uploaded {ext or 'audio'} file does not contain a valid audio stream."
             )
 
         muxer = HLSMuxerService()

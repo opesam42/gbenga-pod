@@ -6,7 +6,12 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .services import AudioProcessingError, HLSMuxerService, is_mp3_audio_file
+from .services import (
+    AudioProcessingError,
+    HLSMuxerService,
+    is_mp3_audio_file,
+    is_valid_audio_file,
+)
 
 
 class HLSMuxerServiceTests(SimpleTestCase):
@@ -75,6 +80,42 @@ class HLSMuxerServiceTests(SimpleTestCase):
     def test_mp3_probe_surfaces_timeout(self, _mock_run):
         with self.assertRaisesRegex(AudioProcessingError, "timed out"):
             is_mp3_audio_file(Path("/tmp/source.mp3"))
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_valid_audio_probe_accepts_any_audio_stream(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"audio","codec_name":"aac"}]}',
+            stderr="",
+        )
+        self.assertTrue(is_valid_audio_file(Path("/tmp/source.m4a")))
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_valid_audio_probe_rejects_actual_video(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"audio","codec_name":"aac"},{"codec_type":"video","codec_name":"h264"}]}',
+            stderr="",
+        )
+        self.assertFalse(is_valid_audio_file(Path("/tmp/source.mp4")))
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_valid_audio_probe_accepts_audio_with_attached_cover_art(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"audio","codec_name":"flac"},{"codec_type":"video","codec_name":"mjpeg"}]}',
+            stderr="",
+        )
+        self.assertTrue(is_valid_audio_file(Path("/tmp/source.flac")))
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_valid_audio_probe_rejects_empty_streams(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[]}',
+            stderr="",
+        )
+        self.assertFalse(is_valid_audio_file(Path("/tmp/corrupt.wav")))
 
     def test_normalize_reports_input_metrics_and_normalizes_output(self):
         muxer = HLSMuxerService()

@@ -1,24 +1,97 @@
 import logging
+import os
 from datetime import timedelta
 from urllib.parse import urlencode
 
 import jwt
-from django.conf import settings
-from django.utils import timezone
-
-
+import magic
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
+from rest_framework import serializers
 
-from core.storage import build_storage_key, delete_from_storage, save_to_storage
+from core.storage import (
+    build_storage_key,
+    delete_from_storage,
+    generate_presigned_upload_url,
+    key_exists,
+    save_to_storage,
+)
 from media_ingestion.models import AudioTrack
 from media_ingestion.tasks import process_audio_track
 
 logger = logging.getLogger(__name__)
 
 
+def validate_audio_title(title: str) -> str:
+    sanitized = title.strip()
+    if not sanitized:
+        raise serializers.ValidationError("Title cannot be blank or whitespace only.")
+    return sanitized
+
+
+def validate_audio_file_size(size_bytes: int) -> int:
+    if size_bytes > settings.MAX_FILE_SIZE_BYTES:
+        raise serializers.ValidationError(
+            f"File size exceeds the 500MB limit. Uploaded size: {size_bytes / (1024 * 1024):.2f}MB"
+        )
+    return size_bytes
+
+
+def validate_audio_extension(filename: str) -> str:
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in settings.ALLOWED_EXTENSIONS:
+        raise serializers.ValidationError(
+            f"Unsupported file extension '{ext}'. Allowed extensions: {', '.join(sorted(settings.ALLOWED_EXTENSIONS))}"
+        )
+    return ext
+
+
+def validate_audio_mime_type(mime_type: str, ext: str) -> str:
+    if mime_type not in settings.ALLOWED_MIME_TYPES:
+        if mime_type == 'application/octet-stream' and ext == '.mp3':
+            return mime_type
+
+        raise serializers.ValidationError(
+            f"Detected invalid binary MIME type '{mime_type}'. File contents do not match valid audio format."
+        )
+    return mime_type
+
+
+def inspect_file_magic_bytes(file_obj) -> str:
+    try:
+        header_bytes = file_obj.read(2048)
+        return magic.from_buffer(header_bytes, mime=True)
+    except Exception as exc:
+        raise serializers.ValidationError("Failed to inspect file magic bytes.") from exc
+    finally:
+        file_obj.seek(0)
+
+
+def dispatch_track_processing(track: AudioTrack) -> None:
+    """Schedules Celery audio processing on transaction commit, with failure fallback."""
+    def enqueue_processing() -> None:
+            try:
+                process_audio_track.delay(str(track.id))
+            except Exception as exc:
+                logger.exception(
+                    "Failed to enqueue processing for track '%s'.", track.id
+                )
+                AudioTrack.objects.filter(
+                    pk=track.pk,
+                    status=AudioTrack.StatusChoices.PENDING,
+                ).update(
+                    status=AudioTrack.StatusChoices.FAILED,
+                    error_log=f"Processing task dispatch failed: {exc}",
+                )
+                raise
+    
+    transaction.on_commit(enqueue_processing)   # add the task to queue only after the current db transaction is successfully committed
+
+
 def handle_audio_upload(*, file_obj, title: str | None = None, user=None) -> AudioTrack:
-    """Store an uploaded audio file and create its initial track record."""
+    """Store an uploaded audio file and create its initial track record.
+    Used when USE_PRESIGNED_UPLOADS is False"""
     track = AudioTrack.objects.create(
         user=user,
         title=title or file_obj.name,
@@ -42,24 +115,53 @@ def handle_audio_upload(*, file_obj, title: str | None = None, user=None) -> Aud
         track.save(update_fields=['status', 'error_log', 'updated_at'])
         raise
 
-    def enqueue_processing() -> None:
-        try:
-            process_audio_track.delay(str(track.id))
-        except Exception as exc:
-            logger.exception(
-                "Failed to enqueue processing for track '%s'.", track.id
-            )
-            AudioTrack.objects.filter(
-                pk=track.pk,
-                status=AudioTrack.StatusChoices.PENDING,
-            ).update(
-                status=AudioTrack.StatusChoices.FAILED,
-                error_log=f"Processing task dispatch failed: {exc}",
-            )
-            raise
-
-    transaction.on_commit(enqueue_processing)   # add the task to queue only after the current db transaction is successfully committed
+    dispatch_track_processing(track)
+    
     return track
+
+
+def initiate_presigned_audio_upload(*, filename: str, content_type: str, title: str | None = None, user=None) -> tuple[AudioTrack, str]:
+    """Reserve track record and create the presigned PUT URL."""
+    track = AudioTrack.objects.create(
+        user=user,
+        title=title or filename,
+        status=AudioTrack.StatusChoices.UPLOADING,
+    )
+
+    file_path = build_storage_key(
+        prefix=settings.AUDIO_STAGING_PREFIX,
+        original_filename=filename,
+        identifier=str(track.id),
+    )
+
+    track.staging_file_path = file_path
+    track.save(update_fields=["staging_file_path", "updated_at"])
+
+    # Generate presigned PUT URL for R2/S3
+    upload_url = generate_presigned_upload_url(
+        target_path=file_path,
+        content_type=content_type,
+        expires_in=3600,
+    )
+
+    return track, upload_url
+
+
+def complete_presigned_audio_upload(*, track: AudioTrack) -> AudioTrack:
+    """ Called after browser finishes uploading to R2. Dispatches Celery."""
+    if not key_exists(track.staging_file_path):
+        track.status = AudioTrack.StatusChoices.FAILED
+        track.error_log = "Upload verification failed: file not found in storage."
+        track.save(update_fields=["status", "error_log", "updated_at"])
+        raise FileNotFoundError(f"Object {track.staging_file_path} not found in storage.")
+    
+    track.status = AudioTrack.StatusChoices.PENDING
+    track.save(update_fields=["status", "updated_at"])
+    
+    dispatch_track_processing(track)
+
+    return track
+
 
 
 def build_playback_manifest_url(track: AudioTrack) -> str:

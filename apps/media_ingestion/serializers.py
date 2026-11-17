@@ -1,10 +1,17 @@
+import mimetypes
 import os
 
 import magic
-from django.conf import settings
 from django.urls import reverse
 from rest_framework import serializers
+
 from media_ingestion.models import AudioTrack
+from media_ingestion.services import (
+    validate_audio_extension,
+    validate_audio_file_size,
+    validate_audio_mime_type,
+    validate_audio_title,
+)
 
 
 class AudioTrackUploadSerializer(serializers.ModelSerializer):
@@ -23,44 +30,51 @@ class AudioTrackUploadSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'status', 'created_at']
 
     def validate_title(self, value: str) -> str:
-        sanitized_title = value.strip()
-        if not sanitized_title:
-            raise serializers.ValidationError("Title cannot be blank or whitespace only.")
-        return sanitized_title
+        return validate_audio_title(value)
 
     def validate_file(self, value):
-        # 1. Size Guardrail
-        if value.size > settings.MAX_FILE_SIZE_BYTES:
-            raise serializers.ValidationError(
-                f"File size exceeds the 500MB limit. Uploaded size: {value.size / (1024 * 1024):.2f}MB"
-            )
-
-        # 2. Extension Whitelist
-        ext = os.path.splitext(value.name)[1].lower()
-        if ext not in settings.ALLOWED_EXTENSIONS:
-            raise serializers.ValidationError(
-                f"Unsupported file extension '{ext}'. Allowed extensions: {', '.join(sorted(settings.ALLOWED_EXTENSIONS))}"
-            )
-
-        # 3. Magic Byte Inspection (MIME Validation)
+        validate_audio_file_size(value.size)
+        ext = validate_audio_extension(value.name)
         try:
             header_bytes = value.read(2048)
             mime_type = magic.from_buffer(header_bytes, mime=True)
         except Exception as exc:
             raise serializers.ValidationError("Failed to inspect file magic bytes.") from exc
         finally:
-            # CRITICAL: Reset file pointer cursor back to 0
             value.seek(0)
 
-        if mime_type not in settings.ALLOWED_MIME_TYPES:
-            if mime_type == 'application/octet-stream' and ext == '.mp3':
-                return value
-
-            raise serializers.ValidationError(
-                f"Detected invalid binary MIME type '{mime_type}'. File contents do not match valid audio format."
-            )
-
+        validate_audio_mime_type(mime_type, ext)
         return value
+
+
+class AudioTrackInitiateUploadSerializer(serializers.Serializer):
+    filename = serializers.CharField(max_length=255, required=True)
+    file_size = serializers.IntegerField(min_value=1, required=True)
+    content_type = serializers.CharField(max_length=100, required=False)
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate_title(self, value: str) -> str:
+        return validate_audio_title(value)
+
+    def validate_file_size(self, value: int) -> int:
+        return validate_audio_file_size(value)
+
+    def validate_filename(self, value: str) -> str:
+        validate_audio_extension(value)
+        return value
+
+    def validate(self, attrs):
+        filename = attrs['filename']
+        ext = os.path.splitext(filename)[1].lower()
+        declared_content_type = attrs.get('content_type')
+
+        guessed_type, _ = mimetypes.guess_type(filename)
+        canonical_content_type = declared_content_type or guessed_type or 'application/octet-stream'
+
+        validate_audio_mime_type(canonical_content_type, ext)
+
+        attrs['content_type'] = canonical_content_type
+        return attrs
 
 
 class AudioTrackListSerializer(serializers.ModelSerializer):

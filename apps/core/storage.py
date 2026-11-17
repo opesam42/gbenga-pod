@@ -3,6 +3,36 @@ import uuid
 from typing import BinaryIO
 
 from django.core.files.storage import default_storage
+from django.conf import settings
+
+def generate_presigned_upload_url(
+    target_path: str,
+    content_type: str | None = None,
+    expires_in: int = 3600
+) -> str:
+    """Generates an S3/R2 presigned PUT URL allowing clients to upload directly."""
+
+    # ensure that default storage is an S3 storage instance
+    if not hasattr(default_storage, "connection"):
+        raise NotImplementedError("Presigned URLs are only supported on S3/R2 storage.")
+
+    s3_client = default_storage.connection.meta.client
+    bucket_name = default_storage.bucket.name
+
+    params = {
+        "Bucket": bucket_name,
+        "Key": target_path
+    }
+    if content_type:
+        params["ContentType"] = content_type
+
+    put_url = s3_client.generate_presigned_url(
+        ClientMethod='put_object',
+        Params=params,
+        ExpiresIn=expires_in,
+    )
+
+    return put_url
 
 
 def build_storage_key(

@@ -232,3 +232,7 @@ STORAGES = {
 # for handling the cloudflare worker which handles short-time segment audio to users
 PLAYBACK_TOKEN_SECRET = os.getenv("PLAYBACK_TOKEN_SECRET")
 MEDIA_WORKER_URL = os.getenv("MEDIA_WORKER_URL")
+
+
+# Enable presigned direct uploads by default in production
+USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True").lower() in ("true", "1")

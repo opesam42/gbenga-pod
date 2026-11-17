@@ -7,10 +7,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from media_ingestion.models import AudioTrack
-from media_ingestion.serializers import AudioTrackListSerializer, AudioTrackUploadSerializer
+from media_ingestion.serializers import (
+    AudioTrackInitiateUploadSerializer,
+    AudioTrackListSerializer,
+    AudioTrackUploadSerializer,
+)
 from media_ingestion.services import (
     build_playback_manifest_url,
+    complete_presigned_audio_upload,
     handle_audio_upload,
+    initiate_presigned_audio_upload,
 )
 
 class AudioTrackListView(APIView):
@@ -48,6 +54,40 @@ class AudioTrackUploadView(APIView):
             context={'request': request},
         )
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
+
+class AudioTrackInitiateUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = AudioTrackInitiateUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user = request.user if request.user and request.user.is_authenticated else None
+        track, upload_url = initiate_presigned_audio_upload(
+            filename=serializer.validated_data["filename"],
+            content_type=serializer.validated_data["content_type"],
+            title=serializer.validated_data.get("title"),
+            user=user,
+        )
+        return Response({
+            "track_id": str(track.id),
+            "upload_url": upload_url,
+        }, status=status.HTTP_201_CREATED)
+
+
+class AudioTrackCompleteUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, track_id):
+        track = get_object_or_404(AudioTrack, pk=track_id, user=request.user)
+        complete_presigned_audio_upload(track=track)
+        return Response({
+            "status": track.status,
+            "track_id": str(track.id),
+        }, status=status.HTTP_200_OK)
+
+
+CompletedUploadView = AudioTrackCompleteUploadView
 
 
 class AudioTrackPlaybackView(APIView):
