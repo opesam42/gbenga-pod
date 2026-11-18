@@ -18,6 +18,8 @@ class WebPageTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-tracks-url="/api/v1/tracks/"')
         self.assertContains(response, 'data-upload-url="/api/v1/tracks/upload/"')
+        self.assertContains(response, 'data-initiate-upload-url="/api/v1/tracks/upload/initiate/"')
+        self.assertContains(response, 'data-use-presigned=')
         self.assertContains(response, 'data-current-user-url="/api/v1/auth/me/"')
         self.assertContains(response, 'Get started · upload audio')
         self.assertContains(response, '500 MB')

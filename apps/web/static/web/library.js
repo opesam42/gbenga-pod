@@ -170,24 +170,83 @@
                 this.uploadSuccess = '';
                 this.uploadTrayOpen = true;
 
-                const formData = new FormData();
-                formData.append('file', file);
+                const usePresigned = this.$root.dataset.usePresigned === 'true';
 
                 try {
-                    const track = await window.podcastApi.upload(
-                        this.$root.dataset.uploadUrl,
-                        formData,
-                        this.config,
-                        (progress) => {
-                            this.uploadProgress = progress;
-                        },
-                    );
+                    let track = null;
+
+                    if (usePresigned) {
+                        // --- 1. PRESIGNED DIRECT TO S3/R2 FLOW ---
+                        const initiateData = await window.podcastApi.request(
+                            this.$root.dataset.initiateUploadUrl,
+                            {
+                                method: 'POST',
+                                body: {
+                                    filename: file.name,
+                                    file_size: file.size,
+                                    content_type: file.type || 'audio/mpeg',
+                                    title: file.name,
+                                },
+                            },
+                            this.config,
+                        );
+
+                        const { track_id, upload_url } = initiateData;
+
+                        // Upload bytes directly to R2 / S3 with real-time percentage progress
+                        await window.podcastApi.uploadToStorage(
+                            upload_url,
+                            file,
+                            file.type || 'audio/mpeg',
+                            (progress) => {
+                                this.uploadProgress = progress;
+                            },
+                        );
+
+                        // Confirm completion with backend to trigger Celery processing
+                        const completePattern = this.$root.dataset.completeUploadUrlPattern || '/api/v1/tracks/00000000-0000-0000-0000-000000000000/upload/complete/';
+                        const completeUrl = completePattern.replace(
+                            '00000000-0000-0000-0000-000000000000',
+                            track_id,
+                        );
+
+                        const completeResponse = await window.podcastApi.request(
+                            completeUrl,
+                            { method: 'POST' },
+                            this.config,
+                        );
+
+                        track = {
+                            id: track_id,
+                            title: file.name,
+                            status: completeResponse.status || 'PENDING',
+                            created_at: new Date().toISOString(),
+                            updated_at: new Date().toISOString(),
+                            player_url: `/player/${track_id}/`,
+                        };
+                    } else {
+                        // --- 2. LOCAL DEV MULTIPART FORM FLOW ---
+                        const formData = new FormData();
+                        formData.append('file', file);
+
+                        track = await window.podcastApi.upload(
+                            this.$root.dataset.uploadUrl,
+                            formData,
+                            this.config,
+                            (progress) => {
+                                this.uploadProgress = progress;
+                            },
+                        );
+                    }
+
                     this.uploadProgress = 100;
-                    this.tracks = [
-                        track,
-                        ...this.tracks.filter((existing) => existing.id !== track.id),
-                    ];
-                    this.processTrackLinks();
+                    if (track) {
+                        this.tracks = [
+                            track,
+                            ...this.tracks.filter((existing) => existing.id !== track.id),
+                        ];
+                        this.processTrackLinks();
+                    }
                     this.uploadSuccess = 'Upload complete · processing started';
                     this.activeSection = 'processing';
                     this.schedulePolling();
@@ -199,7 +258,7 @@
                         }
                         this.uploadError = this.getUploadError(error.data);
                     } else {
-                        this.uploadError = 'The upload was interrupted. Check your connection and try again.';
+                        this.uploadError = error.message || 'The upload was interrupted. Check your connection and try again.';
                         console.error('Audio upload failed.', error);
                     }
                 } finally {
@@ -208,7 +267,7 @@
             },
 
             getUploadError(data) {
-                const fileErrors = data?.file;
+                const fileErrors = data?.file || data?.filename || data?.file_size || data?.content_type;
                 if (fileErrors) {
                     return Array.isArray(fileErrors)
                         ? fileErrors.join(' ')

@@ -170,6 +170,38 @@
         }
     }
 
+    function uploadToStorage(url, file, contentType, onProgress) {
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('PUT', url);
+            xhr.setRequestHeader('Content-Type', contentType || 'audio/mpeg');
+
+            xhr.upload.addEventListener('progress', (event) => {
+                if (event.lengthComputable && typeof onProgress === 'function') {
+                    onProgress(Math.round((event.loaded / event.total) * 100));
+                }
+            });
+
+            xhr.addEventListener('load', () => {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    resolve();
+                } else {
+                    reject(new Error(`Storage upload failed with status ${xhr.status}`));
+                }
+            });
+
+            xhr.addEventListener('error', () => {
+                reject(new Error('Network error while uploading audio to storage.'));
+            });
+
+            xhr.addEventListener('abort', () => {
+                reject(new Error('Storage upload was cancelled.'));
+            });
+
+            xhr.send(file);
+        });
+    }
+
     window.podcastApi = {
         ApiError,
         request(url, options = {}, config = {}) {
@@ -177,6 +209,9 @@
         },
         upload(url, formData, config = {}, onProgress = () => {}) {
             return upload(url, formData, config, onProgress);
+        },
+        uploadToStorage(url, file, contentType, onProgress = () => {}) {
+            return uploadToStorage(url, file, contentType, onProgress);
         },
     };
 })();

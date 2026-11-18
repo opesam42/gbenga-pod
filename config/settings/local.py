@@ -12,6 +12,3 @@ DEBUG = True
 JWT_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
 
-
-# Turn OFF presigned uploads for local development (uses local FileSystemStorage)
-USE_PRESIGNED_UPLOADS = False

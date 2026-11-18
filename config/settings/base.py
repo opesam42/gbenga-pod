@@ -234,5 +234,5 @@ PLAYBACK_TOKEN_SECRET = os.getenv("PLAYBACK_TOKEN_SECRET")
 MEDIA_WORKER_URL = os.getenv("MEDIA_WORKER_URL")
 
 
-# Enable presigned direct uploads by default in production
-USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True").lower() in ("true", "1")
+# Enable presigned direct uploads by default in production but local should default ot notusing presigned uploads
+USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True")

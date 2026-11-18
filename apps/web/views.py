@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import reverse
 from django.views.generic import TemplateView
 
@@ -28,6 +29,12 @@ class TrackLibraryPageView(TemplateView):
         context['refresh_api_url'] = reverse('accounts:token_refresh')
         context['logout_api_url'] = reverse('accounts:logout')
         context['upload_api_url'] = reverse('media_ingestion:track-upload')
+        context['upload_initiate_api_url'] = reverse('media_ingestion:track-upload-initiate')
+        context['upload_complete_api_url_pattern'] = reverse(
+            'media_ingestion:track-upload-complete',
+            kwargs={'track_id': '00000000-0000-0000-0000-000000000000'},
+        )
+        context['use_presigned_uploads'] = getattr(settings, 'USE_PRESIGNED_UPLOADS', False)
         context['auth_url'] = reverse('web:auth-page')
         return context
 

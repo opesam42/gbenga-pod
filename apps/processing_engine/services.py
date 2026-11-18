@@ -183,8 +183,14 @@ class HLSMuxerService:
         cmd = [
             "ffmpeg",
             "-hide_banner",
+            "-y",
             "-i",
             str(audio_path),
+            "-vn",  # drop all embedded thumbnail
+            "-sn",  # drop subtitle streams
+            "-dn",  # drop data strams
+            "-map", # Explicitly map ONLY the first audio stream
+            "0:a:0",
             "-af",
             f"loudnorm=I={self.target_i}:TP={self.target_tp}:LRA={self.target_lra}:print_format=json",
             "-f",
@@ -232,6 +238,11 @@ class HLSMuxerService:
             "-y",
             "-i",
             str(input_path),
+            "-vn",
+            "-sn",
+            "-dn",
+            "-map",
+            "0:a:0",
             "-af",
             loudnorm_filter,
             "-c:a",

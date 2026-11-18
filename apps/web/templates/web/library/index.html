@@ -14,6 +14,9 @@
     data-refresh-url="{{ refresh_api_url }}"
     data-logout-url="{{ logout_api_url }}"
     data-upload-url="{{ upload_api_url }}"
+    data-use-presigned="{{ use_presigned_uploads|yesno:'true,false' }}"
+    data-initiate-upload-url="{{ upload_initiate_api_url }}"
+    data-complete-upload-url-pattern="{{ upload_complete_api_url_pattern }}"
     data-auth-url="{{ auth_url }}"
 >
     <header class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">

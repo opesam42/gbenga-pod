@@ -65,6 +65,17 @@ This document outlines the master architectural plan for building a dedicated lo
         3. Segment the output into uniform 10-second chunks indexed by a master VOD `.m3u8` playlist.
     *   Implement error-handling mechanisms that catch C-level process crashes, capture `stderr` logs, handle execution timeouts, and update database records to `FAILED` status with stack traces.
 
+### Phase 2.1: Ingestion Reliability & Reconciliation (TODO)
+*   **Objective:** Eliminate orphaned database records and recover completed uploads interrupted by client disconnection or dropped browser tabs.
+*   **Key Deliverables:**
+    *   **Celery Periodic Task (`reconcile_stuck_uploads`):** Configure Celery Beat to execute every 30 minutes.
+    *   **Safety Net Reconciliation Logic:**
+        1. Query `AudioTrack` records stuck in `UPLOADING` state for longer than the grace threshold (e.g., 30–60 minutes).
+        2. Perform an S3/R2 `HeadObject` check via `key_exists(track.staging_file_path)` on each stuck track.
+        3. **Recovery Path:** If the object exists in R2 (the user uploaded 100% of the bytes but disconnected before calling `/complete/`), transition track status to `PENDING` and trigger processing via `dispatch_track_processing(track)`.
+        4. **Cleanup Path:** If the object does not exist in R2 (the client requested a presigned URL but abandoned upload), transition track status to `FAILED` with diagnostic log `"Upload abandoned by client."`
+    *   **Cloudflare R2 Lifecycle Policy:** Configure an R2 bucket lifecycle rule targeting the `original_audio/` prefix to automatically expire raw audio staging files after 14–30 days.
+
 ### Phase 3: Infrastructure Migration & Edge Delivery
 *   **Objective:** Transition the working local pipeline to cloud infrastructure optimized for streaming.
 *   **Key Deliverables:**
