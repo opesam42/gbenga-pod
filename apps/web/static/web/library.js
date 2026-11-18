@@ -14,6 +14,9 @@
             activeSection: 'all',
             error: '',
             refreshError: '',
+            trackPendingDeletion: null,
+            isDeleting: false,
+            deleteError: '',
             pollTimer: null,
             polling: false,
             sections: [
@@ -146,6 +149,62 @@
                     console.error('Logout request failed.', error);
                 } finally {
                     window.location.replace(this.$root.dataset.authUrl);
+                }
+            },
+
+            promptDelete(track) {
+                this.trackPendingDeletion = track;
+                this.deleteError = '';
+            },
+
+            cancelDelete() {
+                if (this.isDeleting) {
+                    return;
+                }
+                this.trackPendingDeletion = null;
+                this.deleteError = '';
+            },
+
+            async executeDelete() {
+                if (!this.trackPendingDeletion || this.isDeleting) {
+                    return;
+                }
+
+                const trackToDelete = this.trackPendingDeletion;
+                const trackId = trackToDelete.id;
+                const deleteUrlPattern = this.$root.dataset.deleteTrackUrlPattern;
+
+                if (!deleteUrlPattern) {
+                    console.error('deleteTrackUrlPattern is missing from root dataset.');
+                    return;
+                }
+
+                const deleteUrl = deleteUrlPattern.replace(
+                    '00000000-0000-0000-0000-000000000000',
+                    trackId
+                );
+
+                this.isDeleting = true;
+                this.deleteError = '';
+
+                // Optimistic UI: remember previous state and remove immediately
+                const previousTracks = [...this.tracks];
+                this.tracks = this.tracks.filter((t) => t.id !== trackId);
+
+                try {
+                    await window.podcastApi.request(
+                        deleteUrl,
+                        { method: 'DELETE' },
+                        this.config,
+                    );
+                    this.trackPendingDeletion = null;
+                } catch (error) {
+                    console.error('Failed to delete track:', error);
+                    // Rollback optimistic removal
+                    this.tracks = previousTracks;
+                    this.deleteError = 'Failed to delete track. Please try again.';
+                } finally {
+                    this.isDeleting = false;
                 }
             },
 

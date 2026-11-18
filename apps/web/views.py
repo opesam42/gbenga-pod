@@ -34,6 +34,10 @@ class TrackLibraryPageView(TemplateView):
             'media_ingestion:track-upload-complete',
             kwargs={'track_id': '00000000-0000-0000-0000-000000000000'},
         )
+        context['delete_track_api_url_pattern'] = reverse(
+            'media_ingestion:track-detail',
+            kwargs={'track_id': '00000000-0000-0000-0000-000000000000'},
+        )
         context['use_presigned_uploads'] = getattr(settings, 'USE_PRESIGNED_UPLOADS', False)
         context['auth_url'] = reverse('web:auth-page')
         return context
