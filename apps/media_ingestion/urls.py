@@ -5,12 +5,14 @@ from media_ingestion.views import (
     AudioTrackListView,
     AudioTrackPlaybackView,
     AudioTrackUploadView,
+    AudioTrackDetailView,
 )
 
 app_name = 'media_ingestion'
 
 urlpatterns = [
     path('tracks/', AudioTrackListView.as_view(), name='track-list'),
+    path('tracks/<uuid:track_id>/', AudioTrackDetailView.as_view(), name='track-detail'), 
     path('tracks/upload/', AudioTrackUploadView.as_view(), name='track-upload'),
     path(
         'tracks/upload/initiate/',

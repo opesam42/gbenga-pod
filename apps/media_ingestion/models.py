@@ -11,6 +11,7 @@ class AudioTrack(models.Model):
         PROCESSING = 'PROCESSING', 'Processing'
         READY = 'READY', 'Ready'
         FAILED = 'FAILED', 'Failed'
+        DELETING = 'DELETING', 'Deleting'
 
     id = models.UUIDField(
         primary_key=True,

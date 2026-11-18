@@ -18,12 +18,13 @@ from media_ingestion.services import (
     handle_audio_upload,
     initiate_presigned_audio_upload,
 )
+from media_ingestion.tasks import delete_audio_track_assets_task
 
 class AudioTrackListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        tracks = AudioTrack.objects.filter(user=request.user).order_by(
+        tracks = AudioTrack.objects.filter(user=request.user).exclude(status=AudioTrack.StatusChoices.DELETING).order_by(
             '-created_at', '-id'
         )
         serializer = AudioTrackListSerializer(
@@ -119,3 +120,16 @@ class AudioTrackPlaybackView(APIView):
                 "manifest_url": manifest_url,
             }
         )
+
+class AudioTrackDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, track_id):
+        track = get_object_or_404(AudioTrack, pk=track_id, user=request.user)
+
+        track.status = AudioTrack.StatusChoices.DELETING
+        track.save(update_fields=['status'])
+
+        # 2. Dispatch background task to purge S3 files & remove DB row
+        delete_audio_track_assets_task.delay(str(track.id))
+        return Response(status=status.HTTP_204_NO_CONTENT)

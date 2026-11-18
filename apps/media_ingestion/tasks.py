@@ -127,3 +127,14 @@ def process_audio_track(self, track_id: str) -> None:
     finally:
         if temp_file_obj is not None:
             temp_file_obj.close()
+
+
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=30,
+    acks_late=True,
+)
+def delete_audio_track_assets_task(self, track_id: str) -> None:
+    from media_ingestion.services import delete_audio_track_assets
+    delete_audio_track_assets(track_id=track_id)

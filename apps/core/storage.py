@@ -59,6 +59,25 @@ def save_to_storage(target_path: str, file_obj: BinaryIO) -> str:
 def delete_from_storage(target_file: str) -> str:
     return default_storage.delete(target_file)
 
+def delete_storage_prefix(prefix: str) -> None:
+    """Deletes all storage objects matching the given prefix directory.
+    Supports S3/R2 batch deletion and local filesystem fallback.
+    """
+    normalized_prefix = prefix.strip("/") + "/"
+
+    if hasattr(default_storage, "bucket"):
+        # S3 / Cloudflare R2 batch deletion using boto3
+        bucket = default_storage.bucket
+        bucket.objects.filter(Prefix=normalized_prefix).delete()
+    else:
+        # Local filesystem fallback
+        import shutil
+        from pathlib import Path
+        if hasattr(default_storage, "location"):
+            local_dir = Path(default_storage.location) / prefix.strip("/")
+            if local_dir.is_dir():
+                shutil.rmtree(local_dir, ignore_errors=True)
+
 def key_exists(target_path: str) -> bool:
     key = target_path
     return default_storage.exists(key)

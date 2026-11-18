@@ -16,7 +16,9 @@ from core.storage import (
     generate_presigned_upload_url,
     key_exists,
     save_to_storage,
+    delete_storage_prefix
 )
+
 from media_ingestion.models import AudioTrack
 from media_ingestion.tasks import process_audio_track
 
@@ -162,6 +164,38 @@ def complete_presigned_audio_upload(*, track: AudioTrack) -> AudioTrack:
 
     return track
 
+
+
+def delete_audio_track_assets(track_id: str) -> None:
+    """Deletes all storage objects (staging file and HLS directory) for a track and completely purges the AudioTrack database record.
+    """
+    try:
+        track = AudioTrack.objects.get(id=track_id)
+    except AudioTrack.DoesNotExist:
+        logger.info(f"AudioTrack '{track_id}' already deleted from database.")
+        return
+
+    staging_path = track.staging_file_path
+    hls_prefix = f"hls/{track.id}"
+
+    # 1. Delete original staging file
+    if staging_path and key_exists(staging_path):
+        try:
+            delete_from_storage(staging_path)
+            logger.info(f"Deleted staging file '{staging_path}' for track '{track_id}'.")
+        except Exception as exc:
+            logger.warning(f"Failed to delete staging file '{staging_path}': {exc}")
+
+    # 2. Delete all HLS segments & playlists under hls/<track_id>/
+    try:
+        delete_storage_prefix(hls_prefix)
+        logger.info(f"Deleted HLS assets prefix '{hls_prefix}' for track '{track_id}'.")
+    except Exception as exc:
+        logger.warning(f"Failed to delete HLS prefix '{hls_prefix}': {exc}")
+
+    # 3. Permanently hard-delete the database row
+    track.delete()
+    logger.info(f"Permanently purged AudioTrack '{track_id}' from database.")
 
 
 def build_playback_manifest_url(track: AudioTrack) -> str:

@@ -175,6 +175,7 @@ CELERY_TASK_SOFT_TIME_LIMIT = 900
 CELERY_TASK_TIME_LIMIT = 960
 CELERY_TASK_ROUTES = {
     "media_ingestion.tasks.process_audio_track": {"queue": "media_processing"},
+    "media_ingestion.tasks.delete_audio_track_assets_task": {"queue": "media_processing"},
 }
 
 # REST Framework & JWT Settings

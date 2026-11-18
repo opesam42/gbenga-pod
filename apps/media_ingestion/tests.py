@@ -21,9 +21,13 @@ from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import AudioTrackUploadSerializer
 from media_ingestion.services import (
     build_playback_manifest_url,
+    delete_audio_track_assets,
     handle_audio_upload,
 )
-from media_ingestion.tasks import process_audio_track
+from media_ingestion.tasks import (
+    delete_audio_track_assets_task,
+    process_audio_track,
+)
 from media_ingestion.views import AudioTrackUploadView
 
 
@@ -430,8 +434,9 @@ class AudioTrackProcessingTaskTests(TestCase):
             staging_file_path=staging_path,
         )
 
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
     @patch('media_ingestion.tasks.HLSMuxerService.process_track')
-    def test_success_stores_metrics_in_technical_metadata(self, mock_process):
+    def test_success_stores_metrics_in_technical_metadata(self, mock_process, mock_probe):
         mock_process.return_value = SimpleNamespace(
             master_playlist_path='hls/track/master.m3u8',
             integrated_loudness=-14.0,
@@ -620,3 +625,118 @@ class AudioPlayerTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+
+
+class AudioTrackDeleteApiTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            email='track-owner@example.com',
+            password='TestPassword123!',
+        )
+        self.other_user = user_model.objects.create_user(
+            email='other-user@example.com',
+            password='TestPassword123!',
+        )
+        self.track = AudioTrack.objects.create(
+            user=self.user,
+            title='Track to be deleted',
+            status=AudioTrack.StatusChoices.READY,
+            staging_file_path='original_audio/track.mp3',
+        )
+
+    def test_delete_requires_authentication(self):
+        url = reverse('media_ingestion:track-detail', kwargs={'track_id': self.track.pk})
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_user_cannot_delete_another_users_track(self):
+        self.client.force_authenticate(user=self.other_user)
+        url = reverse('media_ingestion:track-detail', kwargs={'track_id': self.track.pk})
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_nonexistent_track_returns_404(self):
+        self.client.force_authenticate(user=self.user)
+        url = reverse(
+            'media_ingestion:track-detail',
+            kwargs={'track_id': '00000000-0000-0000-0000-000000000000'},
+        )
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    @patch('media_ingestion.views.delete_audio_track_assets_task.delay')
+    def test_successful_delete_sets_status_deleting_and_enqueues_task(self, mock_task_delay):
+        self.client.force_authenticate(user=self.user)
+        url = reverse('media_ingestion:track-detail', kwargs={'track_id': self.track.pk})
+
+        response = self.client.delete(url)
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.DELETING)
+        mock_task_delay.assert_called_once_with(str(self.track.pk))
+
+    def test_deleting_tracks_are_excluded_from_library_list(self):
+        self.track.status = AudioTrack.StatusChoices.DELETING
+        self.track.save(update_fields=['status'])
+
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get(reverse('media_ingestion:track-list'))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        returned_ids = [item['id'] for item in response.data]
+        self.assertNotIn(str(self.track.pk), returned_ids)
+
+
+class AudioTrackDeletionServiceTests(TestCase):
+    def setUp(self):
+        self.track = AudioTrack.objects.create(
+            title='Delete Service Test Track',
+            status=AudioTrack.StatusChoices.READY,
+            staging_file_path='original_audio/service-test.mp3',
+        )
+
+    @patch('media_ingestion.services.delete_storage_prefix')
+    @patch('media_ingestion.services.delete_from_storage')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_delete_audio_track_assets_purges_storage_and_db_row(
+        self, mock_exists, mock_delete_file, mock_delete_prefix
+    ):
+        track_id = str(self.track.id)
+        staging_path = self.track.staging_file_path
+
+        delete_audio_track_assets(track_id)
+
+        mock_exists.assert_called_once_with(staging_path)
+        mock_delete_file.assert_called_once_with(staging_path)
+        mock_delete_prefix.assert_called_once_with(f'hls/{track_id}')
+        self.assertFalse(AudioTrack.objects.filter(id=track_id).exists())
+
+    @patch('media_ingestion.services.delete_storage_prefix')
+    @patch('media_ingestion.services.delete_from_storage')
+    @patch('media_ingestion.services.key_exists', return_value=False)
+    def test_delete_audio_track_assets_handles_missing_staging_file(
+        self, mock_exists, mock_delete_file, mock_delete_prefix
+    ):
+        track_id = str(self.track.id)
+
+        delete_audio_track_assets(track_id)
+
+        mock_delete_file.assert_not_called()
+        mock_delete_prefix.assert_called_once_with(f'hls/{track_id}')
+        self.assertFalse(AudioTrack.objects.filter(id=track_id).exists())
+
+    def test_delete_audio_track_assets_handles_already_deleted_track(self):
+        # Should not raise an exception
+        delete_audio_track_assets('00000000-0000-0000-0000-000000000000')
+
+
+class AudioTrackDeletionTaskTests(TestCase):
+    @patch('media_ingestion.services.delete_audio_track_assets')
+    def test_task_delegates_to_service(self, mock_delete_service):
+        fake_id = '00000000-0000-0000-0000-000000000000'
+        delete_audio_track_assets_task(fake_id)
+        mock_delete_service.assert_called_once_with(track_id=fake_id)
+
