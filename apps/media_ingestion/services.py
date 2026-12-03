@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 import jwt
 import magic
 from django.conf import settings
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -199,6 +200,12 @@ def delete_audio_track_assets(track_id: str) -> None:
 
 
 def build_playback_manifest_url(track: AudioTrack) -> str:
+    # Local filesystem storage: serve master.m3u8 directly via Django media static URL
+    if not getattr(settings, "USE_S3_STORAGE", True):
+        if not track.hls_manifest_path:
+            return ""
+        return default_storage.url(track.hls_manifest_path)
+
     if not settings.PLAYBACK_TOKEN_SECRET:
         raise RuntimeError("PLAYBACK_TOKEN_SECRET is not configured")
 

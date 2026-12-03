@@ -40,6 +40,15 @@ class PlaybackManifestUrlServiceTests(TestCase):
         self.secret = "test-playback-secret-0123456789abcdef"
 
     @override_settings(
+        USE_S3_STORAGE=False,
+    )
+    def test_builds_local_media_url_when_s3_storage_disabled(self):
+        self.track.hls_manifest_path = "hls/test-track/master.m3u8"
+        manifest_url = build_playback_manifest_url(self.track)
+        self.assertEqual(manifest_url, "/media/hls/test-track/master.m3u8")
+
+    @override_settings(
+        USE_S3_STORAGE=True,
         PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
         MEDIA_WORKER_URL="https://media.example.test/",
     )
@@ -69,6 +78,7 @@ class PlaybackManifestUrlServiceTests(TestCase):
         )
 
     @override_settings(
+        USE_S3_STORAGE=True,
         PLAYBACK_TOKEN_SECRET="",
         MEDIA_WORKER_URL="https://media.example.test",
     )
@@ -80,6 +90,7 @@ class PlaybackManifestUrlServiceTests(TestCase):
             build_playback_manifest_url(self.track)
 
     @override_settings(
+        USE_S3_STORAGE=True,
         PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
         MEDIA_WORKER_URL="",
     )
@@ -91,6 +102,7 @@ class PlaybackManifestUrlServiceTests(TestCase):
             build_playback_manifest_url(self.track)
 
     @override_settings(
+        USE_S3_STORAGE=True,
         PLAYBACK_TOKEN_SECRET="test-playback-secret-0123456789abcdef",
         MEDIA_WORKER_URL="https://media.example.test////",
     )
@@ -554,6 +566,7 @@ class AudioPlayerTests(TestCase):
         )
 
     @override_settings(
+        USE_S3_STORAGE=True,
         PLAYBACK_TOKEN_SECRET='test-playback-secret-0123456789abcdef',
         MEDIA_WORKER_URL='https://media.example.test',
     )

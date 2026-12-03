@@ -22,6 +22,9 @@ PASSWORD_HASHERS = [
     'django.contrib.auth.hashers.MD5PasswordHasher',
 ]
 
+USE_S3_STORAGE = False
+USE_PRESIGNED_UPLOADS = False
+
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',

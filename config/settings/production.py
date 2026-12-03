@@ -9,3 +9,4 @@ CSRF_COOKIE_SECURE = True
 
 # Enable presigned direct uploads by default in production
 USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True").lower() in ("true", "1")
+STATIC_ROOT = BASE_DIR / "staticfiles"

@@ -41,8 +41,9 @@ S3_ENDPOINT_URL="https://<account_id>.r2.cloudflarestorage.com"
 PLAYBACK_TOKEN_SECRET="your-64-char-hex-secret"
 MEDIA_WORKER_URL="https://podcast-media-worker.<user>.workers.dev"
 
-# Feature Flags
-USE_PRESIGNED_URL="True"
+# Storage Backend & Feature Flags
+USE_S3_STORAGE="True"        # Set "False" for 100% offline local development (uses local media/ folder)
+USE_PRESIGNED_UPLOADS="True" # Direct browser-to-R2 upload (automatically False when USE_S3_STORAGE=False)
 ```
 
 ---

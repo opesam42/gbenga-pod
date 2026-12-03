@@ -33,7 +33,7 @@ SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
 
 DATABASES = {
     'default': dj_database_url.config(
-        default=os.getenv('DATABASE_URL', 'postgres://podcast_backend:your_password_here@127.0.0.1:5432/podcast_backend'),
+        default=os.getenv('DATABASE_URL'),
         conn_max_age=600
     )
 }
@@ -221,19 +221,32 @@ AWS_QUERYSTRING_EXPIRE = 600  # 10 minutes for expiry
 
 AWS_S3_CUSTOM_DOMAIN = os.getenv("S3_CUSTOM_DOMAIN", None)
 
-STORAGES = {
-    "default": {
-        "BACKEND": "storages.backends.s3.S3Storage",
-    },
-    "staticfiles": {
-        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
-    },
-}
+# Storage Backend Toggle: Cloudflare R2 / S3 vs Local Disk
+USE_S3_STORAGE = os.getenv("USE_S3_STORAGE", "True").strip().lower() in ("true", "1", "yes")
+
+if USE_S3_STORAGE:
+    STORAGES = {
+        "default": {
+            "BACKEND": "storages.backends.s3.S3Storage",
+        },
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    }
+    # S3 supports direct presigned uploads
+    USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True").strip().lower() in ("true", "1", "yes")
+else:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    }
+    # Local filesystem cannot sign S3 PUT URLs; fall back to direct multipart upload
+    USE_PRESIGNED_UPLOADS = False
 
 # for handling the cloudflare worker which handles short-time segment audio to users
 PLAYBACK_TOKEN_SECRET = os.getenv("PLAYBACK_TOKEN_SECRET")
 MEDIA_WORKER_URL = os.getenv("MEDIA_WORKER_URL")
-
-
-# Enable presigned direct uploads by default in production but local should default ot notusing presigned uploads
-USE_PRESIGNED_UPLOADS = os.getenv("USE_PRESIGNED_UPLOADS", "True")
