@@ -2,7 +2,21 @@
     document.addEventListener('alpine:init', () => {
         let hlsInstance = null;
         let loadId = 0;
+        let networkRetryTimer = null;
+        let onlineListener = null;
         const MAX_PLAYBACK_REFRESHES = 3;
+        const MAX_NETWORK_RETRIES = 5;
+
+        const clearNetworkRecovery = () => {
+            if (networkRetryTimer) {
+                clearTimeout(networkRetryTimer);
+                networkRetryTimer = null;
+            }
+            if (onlineListener) {
+                window.removeEventListener('online', onlineListener);
+                onlineListener = null;
+            }
+        };
 
         Alpine.store('persistentPlayer', {
             trackTitle: '',
@@ -13,6 +27,7 @@
             loading: false,
 
             stopCurrentTrack() {
+                clearNetworkRecovery();
                 const audio = document.getElementById('persistent-audio-player');
                 if (!audio) {
                     return;
@@ -89,21 +104,63 @@
                 const resumePosition = audio.currentTime;
 
                 if (window.Hls && window.Hls.isSupported()) {
+                    let networkRetries = 0;
                     hlsInstance = new window.Hls();
                     hlsInstance.loadSource(track.manifest_url);
                     hlsInstance.attachMedia(audio);
+                    hlsInstance.on(window.Hls.Events.FRAG_LOADED, () => {
+                        if (currentLoadId !== loadId) {
+                            return;
+                        }
+                        if (networkRetries > 0 || this.statusMessage !== 'Ready to play') {
+                            networkRetries = 0;
+                            clearNetworkRecovery();
+                            this.statusMessage = 'Ready to play';
+                        }
+                    });
                     hlsInstance.on(window.Hls.Events.ERROR, async (_event, data) => {
+                        if (!data.fatal || currentLoadId !== loadId) {
+                            return;
+                        }
+
                         const responseStatus = data.response?.code;
                         const authorizationFailure = [401, 403].includes(responseStatus);
 
-                        if (
-                            !authorizationFailure
-                            || !data.fatal
-                            || currentLoadId !== loadId
-                        ) {
-                            if (data.fatal && currentLoadId === loadId) {
-                                this.statusMessage = 'Unable to load this audio stream.';
+                        if (!authorizationFailure) {
+                            const isNetworkError = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
+                            if (isNetworkError) {
+                                clearNetworkRecovery();
+
+                                const retryFromOnline = () => {
+                                    networkRetries = 0;
+                                    clearNetworkRecovery();
+                                    this.statusMessage = 'Connection lost. Reconnecting…';
+                                    if (currentLoadId === loadId && hlsInstance) {
+                                        hlsInstance.startLoad();
+                                    }
+                                };
+
+                                onlineListener = retryFromOnline;
+                                window.addEventListener('online', onlineListener, { once: true });
+
+                                if (networkRetries < MAX_NETWORK_RETRIES) {
+                                    const delayMs = Math.min(2000 * (2 ** networkRetries), 16000);
+                                    networkRetries += 1;
+                                    this.statusMessage = 'Connection lost. Reconnecting…';
+                                    networkRetryTimer = setTimeout(() => {
+                                        clearNetworkRecovery();
+                                        if (currentLoadId === loadId && hlsInstance) {
+                                            hlsInstance.startLoad();
+                                        }
+                                    }, delayMs);
+                                    return;
+                                }
+
+                                this.statusMessage = 'Offline. Will resume when connection returns.';
+                                return;
                             }
+
+                            this.statusMessage = 'Unable to load this audio stream.';
                             return;
                         }
 
@@ -112,6 +169,7 @@
                             return;
                         }
 
+                        clearNetworkRecovery();
                         this.statusMessage = 'Refreshing playback session…';
                         hlsInstance.destroy();
                         hlsInstance = null;
