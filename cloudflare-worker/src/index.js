@@ -2,6 +2,7 @@ const ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:8000",
   "http://localhost:8000",
   "http://localhost:3000",
+  "http://20.87.214.0",
 ]);
 
 export default {
@@ -51,7 +52,7 @@ export default {
     }
 
     if (!["master.m3u8"].includes(filename)
-        && !/^segment_\d{5}\.ts$/i.test(filename)) {
+      && !/^segment_\d{5}\.ts$/i.test(filename)) {
       return jsonError("Invalid media file", 404, corsOrigin);
     }
 
