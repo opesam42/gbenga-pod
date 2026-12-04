@@ -143,20 +143,20 @@
                                 onlineListener = retryFromOnline;
                                 window.addEventListener('online', onlineListener, { once: true });
 
-                                if (networkRetries < MAX_NETWORK_RETRIES) {
-                                    const delayMs = Math.min(2000 * (2 ** networkRetries), 16000);
-                                    networkRetries += 1;
-                                    this.statusMessage = 'Connection lost. Reconnecting…';
-                                    networkRetryTimer = setTimeout(() => {
-                                        clearNetworkRecovery();
-                                        if (currentLoadId === loadId && hlsInstance) {
-                                            hlsInstance.startLoad();
-                                        }
-                                    }, delayMs);
-                                    return;
-                                }
+                                const delayMs = networkRetries < MAX_NETWORK_RETRIES
+                                    ? Math.min(2000 * (2 ** networkRetries), 16000)
+                                    : 30000;
+                                networkRetries += 1;
+                                this.statusMessage = networkRetries <= MAX_NETWORK_RETRIES
+                                    ? 'Connection lost. Reconnecting…'
+                                    : 'Offline. Will resume when connection returns.';
 
-                                this.statusMessage = 'Offline. Will resume when connection returns.';
+                                networkRetryTimer = setTimeout(() => {
+                                    clearNetworkRecovery();
+                                    if (currentLoadId === loadId && hlsInstance) {
+                                        hlsInstance.startLoad();
+                                    }
+                                }, delayMs);
                                 return;
                             }
 
