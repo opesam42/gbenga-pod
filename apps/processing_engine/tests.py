@@ -9,12 +9,72 @@ from django.test import SimpleTestCase
 from .services import (
     AudioProcessingError,
     HLSMuxerService,
+    get_audio_duration,
     is_mp3_audio_file,
     is_valid_audio_file,
 )
 
 
+class AudioDurationAndTimeoutTests(SimpleTestCase):
+    def _probe(self, stdout="", returncode=0, stderr=""):
+        return subprocess.CompletedProcess(
+            args=["ffprobe"], returncode=returncode, stdout=stdout, stderr=stderr
+        )
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_duration_rounds_to_nearest_second(self, mock_run):
+        mock_run.return_value = self._probe(stdout="328.6\n")
+        self.assertEqual(get_audio_duration(Path("a.mp3")), 329)
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_duration_returns_none_for_na(self, mock_run):
+        mock_run.return_value = self._probe(stdout="N/A\n")
+        self.assertIsNone(get_audio_duration(Path("a.ogg")))
+
+    @patch("processing_engine.services.subprocess.run")
+    def test_duration_returns_none_when_ffprobe_fails(self, mock_run):
+        mock_run.return_value = self._probe(returncode=1, stderr="Invalid data")
+        self.assertIsNone(get_audio_duration(Path("a.mp3")))
+
+    def test_timeout_scales_with_duration(self):
+        with self.settings(
+            AUDIO_PROCESSING_TIMEOUTS={"ANALYSIS": {"BASE": 120.0, "FACTOR": 0.5}}
+        ):
+            timeout = HLSMuxerService()._calculate_timeout(
+                600, HLSMuxerService.STEP_ANALYSIS
+            )
+        self.assertEqual(timeout, 420.0)
+
+    def test_timeout_uses_fallback_when_duration_unknown(self):
+        with self.settings(AUDIO_PROCESSING_FALLBACK_TIMEOUT=1800.0):
+            timeout = HLSMuxerService()._calculate_timeout(
+                None, HLSMuxerService.STEP_NORMALIZATION
+            )
+        self.assertEqual(timeout, 1800.0)
+
+
 class HLSMuxerServiceTests(SimpleTestCase):
+    @patch("processing_engine.services.get_audio_duration", return_value=600)
+    @patch.object(
+        HLSMuxerService, "_persist_hls_to_storage", return_value="hls/t/master.m3u8"
+    )
+    @patch.object(HLSMuxerService, "_run_hls_slicing")
+    @patch.object(HLSMuxerService, "_run_normalization_pass")
+    @patch.object(
+        HLSMuxerService,
+        "_run_analysis_pass",
+        return_value={"input_i": "-14", "input_lra": "5", "input_tp": "-1.5"},
+    )
+    def test_process_track_passes_probed_duration_to_every_step(
+        self, mock_analysis, mock_norm, mock_slice, _persist, mock_duration
+    ):
+        HLSMuxerService().process_track(Path("in.mp3"), "t")
+
+        mock_duration.assert_called_once_with(Path("in.mp3"))
+        self.assertEqual(mock_analysis.call_args.args[-1], 600)
+        self.assertEqual(mock_norm.call_args.args[-1], 600)
+        self.assertEqual(mock_slice.call_args.args[-1], 600)
+
     @patch("processing_engine.services.subprocess.run")
     def test_command_runner_returns_both_streams(self, mock_run):
         process_result = subprocess.CompletedProcess(

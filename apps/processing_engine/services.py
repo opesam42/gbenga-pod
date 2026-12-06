@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from core.storage import save_to_storage, delete_from_storage, key_exists
+from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,44 @@ def is_valid_audio_file(audio_path: Path, timeout: float = 30.0) -> bool:
     return has_audio and not has_video
 
 
+def get_audio_duration(audio_path: Path, timeout: float = 30.0) -> int | None:
+    """Return the audio duration in whole seconds from the file header, or None.
+
+    Reads only the container header (no decoding), so it's fast regardless of
+    length. Returns None when ffprobe fails or reports no duration ("N/A"),
+    which some web downloads and streams do; callers then use the fixed
+    fallback timeout (see ADR 0001 in docs/designNotes.md).
+    """
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(audio_path),
+    ]
+
+    result = HLSMuxerService._execute_cmd(command, timeout=timeout, check=False)
+
+    if result.returncode != 0:
+        logger.info("ffprobe could not read audio duration: %s", result.stderr.strip())
+        return None
+
+    raw = result.stdout.strip()
+    try:
+        duration = float(raw)
+    except ValueError:
+        logger.info("ffprobe returned no usable duration (%r) for '%s'.", raw, audio_path)
+        return None
+
+    if duration <= 0:
+        return None
+
+    return int(duration + 0.5)  # round to nearest second
+
+
 @dataclass
 class HLSProcessingResult:
     master_playlist_path: str
@@ -117,6 +156,13 @@ class HLSProcessingResult:
 
 
 class HLSMuxerService:
+    """ Deep Module encapsulating EBU R128 loudness normalization, AAC re-encoding, and HLS segmenting.
+    """
+
+    # Keys into settings.AUDIO_PROCESSING_TIMEOUTS
+    STEP_ANALYSIS = "ANALYSIS"
+    STEP_NORMALIZATION = "NORMALIZATION"
+    STEP_SLICING = "SLICING"
 
     def __init__(
         self,
@@ -129,6 +175,16 @@ class HLSMuxerService:
         self.target_tp = target_tp
         self.target_lra = target_lra
         self.segment_duration = segment_duration
+
+    def _calculate_timeout(self, duration_seconds: float | None, step: str) -> float:
+        """
+        Calculates dynamic process execution timeout based on audio length. Formula: timeout = base + (duration_seconds * factor)
+        Falls back to a fixed timeout when the duration is unknown (None).
+        See "ADR 0001: Dynamic FFmpeg Subprocess Timeouts" in designNotes.md for formula derivations and benchmark factors. """
+        if duration_seconds is None:
+            return settings.AUDIO_PROCESSING_FALLBACK_TIMEOUT
+        cfg = settings.AUDIO_PROCESSING_TIMEOUTS[step]
+        return cfg["BASE"] + (duration_seconds * cfg["FACTOR"])
 
     @staticmethod
     def _execute_cmd(
@@ -178,7 +234,10 @@ class HLSMuxerService:
             )
 
         return result
-    def _run_analysis_pass(self, audio_path: Path) -> dict:
+    
+    def _run_analysis_pass(
+        self, audio_path: Path, duration_seconds: int | None = None
+    ) -> dict:
         """Pass 1: Measure raw input acoustics without altering the file."""
         cmd = [
             "ffmpeg",
@@ -198,7 +257,8 @@ class HLSMuxerService:
             "-",
         ]
 
-        stderr_output = self._execute_cmd(cmd, timeout=120.0).stderr
+        timeout = self._calculate_timeout(duration_seconds, self.STEP_ANALYSIS)
+        stderr_output = self._execute_cmd(cmd, timeout=timeout).stderr
 
         json_start = stderr_output.find("{")
         json_end = stderr_output.rfind("}") + 1
@@ -217,7 +277,11 @@ class HLSMuxerService:
         
 
     def _run_normalization_pass(
-        self, input_path: Path, output_path: Path, measured: dict
+        self,
+        input_path: Path,
+        output_path: Path,
+        measured: dict,
+        duration_seconds: int | None = None,
     ) -> None:
         """Pass 2: Perform high-precision linear normalization using Pass 1 metrics."""
         loudnorm_filter = (
@@ -254,13 +318,15 @@ class HLSMuxerService:
             str(output_path),
         ]
 
-        self._execute_cmd(cmd, timeout=300.0)
+        timeout = self._calculate_timeout(duration_seconds, self.STEP_NORMALIZATION)
+        self._execute_cmd(cmd, timeout=timeout)
 
 
     def _run_hls_slicing(
         self, 
-        normalized_aac_path: Path, 
-        scratch_hls_dir: Path
+        normalized_aac_path: Path,
+        scratch_hls_dir: Path,
+        duration_seconds: int | None = None,
     ) -> Path:
         """Slices normalized AAC audio into uniform 10s .ts chunks and .m3u8 playlist."""
         master_playlist = scratch_hls_dir / "master.m3u8"
@@ -285,7 +351,8 @@ class HLSMuxerService:
             segment_pattern,
             str(master_playlist),
         ]
-        self._execute_cmd(cmd, timeout=300.0)
+        timeout = self._calculate_timeout(duration_seconds, self.STEP_SLICING)
+        self._execute_cmd(cmd, timeout=timeout)
         return master_playlist
 
     def _persist_hls_to_storage(
@@ -384,6 +451,11 @@ class HLSMuxerService:
         track_id: str
     ) -> HLSProcessingResult:
         """Public Entry Point: Executes normalization, HLS slicing, and cloud storage persistence inside an auto-cleaning temporary scratch workspace."""
+        # Probe once; the normalized output has the same length, so every step
+        # reuses it. None (unreadable header) → fallback timeouts (ADR 0001).
+        duration_seconds = get_audio_duration(local_raw_path)
+        logger.info("Track '%s' duration: %s s", track_id, duration_seconds)
+
         with tempfile.TemporaryDirectory() as scratch_dir_str:
             scratch_dir = Path(scratch_dir_str)
             normalized_aac = scratch_dir / "normalized.aac"
@@ -391,13 +463,13 @@ class HLSMuxerService:
             hls_out_dir.mkdir(parents=True, exist_ok=True)
 
             # Normalize Loudness (Two-Pass EBU R128)
-            analysis = self._run_analysis_pass(local_raw_path)
+            analysis = self._run_analysis_pass(local_raw_path, duration_seconds)
             self._run_normalization_pass(
-                local_raw_path, normalized_aac, analysis
+                local_raw_path, normalized_aac, analysis, duration_seconds
             )
 
             # Slice into HLS (.m3u8 and .ts segments)
-            self._run_hls_slicing(normalized_aac, hls_out_dir)
+            self._run_hls_slicing(normalized_aac, hls_out_dir, duration_seconds)
 
             # Upload HLS assets to default_storage
             master_key = self._persist_hls_to_storage(hls_out_dir, track_id)

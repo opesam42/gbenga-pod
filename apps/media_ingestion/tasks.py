@@ -4,9 +4,11 @@ import tempfile
 from pathlib import Path
 
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
+from django.conf import settings
 
 from media_ingestion.models import AudioTrack
 from processing_engine.services import (
@@ -24,6 +26,8 @@ logger = logging.getLogger(__name__)
     max_retries=3,
     default_retry_delay=60,
     acks_late=True,
+    soft_time_limit=settings.AUDIO_TASK_SOFT_TIME_LIMIT,
+    time_limit=settings.AUDIO_TASK_HARD_TIME_LIMIT,
 )
 def process_audio_track(self, track_id: str) -> None:
     """Process a pending audio track into normalized HLS media."""
@@ -108,7 +112,19 @@ def process_audio_track(self, track_id: str) -> None:
         track.status = AudioTrack.StatusChoices.FAILED
         track.error_log = error_msg
         track.save(update_fields=["status", "error_log", "updated_at"])
-
+    
+    except SoftTimeLimitExceeded:
+        logger.error(
+            f"Track '{track.id}' exceeded the worker soft time limit "
+            f"({settings.AUDIO_TASK_SOFT_TIME_LIMIT}s)."
+        )
+        track.status = AudioTrack.StatusChoices.FAILED
+        track.error_log = (
+            f"Processing exceeded the worker time limit "
+            f"of {settings.AUDIO_TASK_SOFT_TIME_LIMIT} seconds."
+        )
+        track.save(update_fields=["status", "error_log", "updated_at"])
+        
     except Exception as exc:
         logger.exception(
             f"Unexpected crash while processing track '{track.id}'."

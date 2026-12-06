@@ -250,3 +250,31 @@ else:
 # for handling the cloudflare worker which handles short-time segment audio to users
 PLAYBACK_TOKEN_SECRET = os.getenv("PLAYBACK_TOKEN_SECRET")
 MEDIA_WORKER_URL = os.getenv("MEDIA_WORKER_URL")
+
+
+# Audio Processing Timeout Factors (timeout = BASE + duration * FACTOR)
+AUDIO_PROCESSING_TIMEOUTS = { 
+    "ANALYSIS": {
+        "BASE": float(os.getenv("FFMPEG_ANALYSIS_BASE", "120")),
+        "FACTOR": float(os.getenv("FFMPEG_ANALYSIS_FACTOR", "0.5")),
+    },
+    "NORMALIZATION": {
+        "BASE": float(os.getenv("FFMPEG_NORM_BASE", "300")),
+        "FACTOR": float(os.getenv("FFMPEG_NORM_FACTOR", "1.0")),
+    },
+    "SLICING": {
+        "BASE": float(os.getenv("FFMPEG_SLICING_BASE", "300")),
+        "FACTOR": float(os.getenv("FFMPEG_SLICING_FACTOR", "0.1")),
+    },
+}
+
+# Per-step timeout used when ffprobe can't read the audio duration (ADR 0001)
+AUDIO_PROCESSING_FALLBACK_TIMEOUT = float(os.getenv("FFMPEG_FALLBACK_TIMEOUT", "1800"))
+
+# Celery backstop for process_audio_track (ADR 0001).
+# FFmpeg steps have their own dynamic timeouts; this only catches anything
+# stuck outside them (R2 download/upload, DB, bugs).
+AUDIO_TASK_SOFT_TIME_LIMIT = int(os.getenv("AUDIO_TASK_SOFT_TIME_LIMIT", str(2 * 60 * 60)))  # 2h
+AUDIO_TASK_HARD_TIME_LIMIT = int(
+    os.getenv("AUDIO_TASK_HARD_TIME_LIMIT", str(AUDIO_TASK_SOFT_TIME_LIMIT + 5 * 60))       # +5 min for cleanup
+)

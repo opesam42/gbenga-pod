@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import jwt
+from celery.exceptions import SoftTimeLimitExceeded
+from django.conf import settings
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -506,6 +508,52 @@ class AudioTrackProcessingTaskTests(TestCase):
         self.assertIn('valid MP3 audio stream', self.track.error_log)
         mock_probe.assert_called_once()
         mock_process.assert_not_called()
+
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
+    @patch(
+        'media_ingestion.tasks.HLSMuxerService.process_track',
+        side_effect=SoftTimeLimitExceeded(),
+    )
+    def test_soft_time_limit_marks_track_failed_without_retry(
+        self, mock_process, mock_probe
+    ):
+        with patch.object(process_audio_track, 'retry') as mock_retry:
+            process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertIn('time limit', self.track.error_log)
+        mock_retry.assert_not_called()
+
+    def test_task_time_limits_come_from_settings(self):
+        self.assertEqual(
+            process_audio_track.soft_time_limit,
+            settings.AUDIO_TASK_SOFT_TIME_LIMIT,
+        )
+        self.assertEqual(
+            process_audio_track.time_limit,
+            settings.AUDIO_TASK_HARD_TIME_LIMIT,
+        )
+        self.assertGreater(
+            process_audio_track.time_limit,
+            process_audio_track.soft_time_limit,
+        )
+
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
+    @patch(
+        'media_ingestion.tasks.HLSMuxerService.process_track',
+        side_effect=RuntimeError('R2 hiccup'),
+    )
+    def test_unexpected_error_still_retries(self, mock_process, mock_probe):
+        with patch.object(
+            process_audio_track, 'retry', side_effect=Exception('retry called')
+        ) as mock_retry:
+            with self.assertRaises(Exception):
+                process_audio_track.run(str(self.track.pk))
+
+        mock_retry.assert_called_once()
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.PENDING)
 
 
 class AudioPlayerTests(TestCase):
