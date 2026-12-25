@@ -13,6 +13,7 @@ from django.conf import settings
 from media_ingestion.models import AudioTrack
 from processing_engine.services import (
     AudioProcessingError,
+    InvalidAudioError,
     HLSMuxerService,
     is_mp3_audio_file,
     is_valid_audio_file,
@@ -68,11 +69,11 @@ def process_audio_track(self, track_id: str) -> None:
         ext = Path(track.staging_file_path).suffix.lower()
         if ext == ".mp3":
             if not is_mp3_audio_file(local_input_path):
-                raise AudioProcessingError(
+                raise InvalidAudioError(
                     "Uploaded MP3 file does not contain a valid MP3 audio stream."
                 )
         elif not is_valid_audio_file(local_input_path):
-            raise AudioProcessingError(
+            raise InvalidAudioError(
                 f"Uploaded {ext or 'audio'} file does not contain a valid audio stream."
             )
 
@@ -92,6 +93,8 @@ def process_audio_track(self, track_id: str) -> None:
         track.status = AudioTrack.StatusChoices.READY
         track.error_log = ""
         track.processed_at = timezone.now()
+        # clear failure stage since processing succeeds
+        track.failure_stage = None
         track.save(
             update_fields=[
                 "hls_manifest_path",
@@ -99,40 +102,51 @@ def process_audio_track(self, track_id: str) -> None:
                 "status",
                 "error_log",
                 "processed_at",
+                "failure_stage",
                 "updated_at",
             ]
         )
         logger.info(
             f"Successfully processed HLS track '{track.id}' into READY status."
         )
+    except InvalidAudioError as exc:
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.INVALID_AUDIO,
+            message=f"Invalid audio: {exc}",
+        )
+        logger.warning(f"Invalid audio for track '{track.id}': {exc}")
 
     except AudioProcessingError as exc:
         error_msg = f"Audio processing failed: {str(exc)}"
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.PROCESSING,
+            message=error_msg
+        )
         logger.error(f"Processing error for track '{track.id}': {error_msg}")
-        track.status = AudioTrack.StatusChoices.FAILED
-        track.error_log = error_msg
-        track.save(update_fields=["status", "error_log", "updated_at"])
-    
+
     except SoftTimeLimitExceeded:
         logger.error(
             f"Track '{track.id}' exceeded the worker soft time limit "
             f"({settings.AUDIO_TASK_SOFT_TIME_LIMIT}s)."
         )
-        track.status = AudioTrack.StatusChoices.FAILED
-        track.error_log = (
+        error_msg = (
             f"Processing exceeded the worker time limit "
             f"of {settings.AUDIO_TASK_SOFT_TIME_LIMIT} seconds."
         )
-        track.save(update_fields=["status", "error_log", "updated_at"])
-        
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.PROCESSING,
+            message=error_msg
+        )
+
     except Exception as exc:
         logger.exception(
             f"Unexpected crash while processing track '{track.id}'."
         )
         if self.request.retries >= self.max_retries:
-            track.status = AudioTrack.StatusChoices.FAILED
-            track.error_log = f"Unexpected system exception: {exc}"
-            track.save(update_fields=["status", "error_log", "updated_at"])
+            track.mark_failed(
+                stage=AudioTrack.FailureStage.PROCESSING,
+                message=f"Unexpected system exception: {exc}",
+            )
             raise
 
         track.status = AudioTrack.StatusChoices.PENDING

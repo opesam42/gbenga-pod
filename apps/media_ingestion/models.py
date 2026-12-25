@@ -4,6 +4,13 @@ from django.conf import settings
 from django.db import models
 
 
+class FailureStage(models.TextChoices):
+    UPLOAD = 'UPLOAD', 'Upload' # error occurs when uploading
+    INVALID_AUDIO = 'INVALID_AUDIO', 'Invalid audio'    # error occured because file isn't valid
+    DISPATCH = 'DISPATCH', 'Dispatch'   # error occured due to enqueing errors
+    PROCESSING = 'PROCESSING', 'Processing' # error occured durring FFmpeg processing
+
+
 class AudioTrack(models.Model):
     class StatusChoices(models.TextChoices):
         UPLOADING = 'UPLOADING', 'Uploading'
@@ -12,6 +19,10 @@ class AudioTrack(models.Model):
         READY = 'READY', 'Ready'
         FAILED = 'FAILED', 'Failed'
         DELETING = 'DELETING', 'Deleting'
+
+    FailureStage = FailureStage
+    # error stage that can be requeued
+    REQUEUEABLE_STAGES = {FailureStage.DISPATCH, FailureStage.PROCESSING, None}
 
     id = models.UUIDField(
         primary_key=True,
@@ -68,6 +79,13 @@ class AudioTrack(models.Model):
             'as they become available during processing.'
         ),
     )
+    failure_stage = models.CharField(
+        max_length=20,
+        choices=FailureStage,
+        null=True,
+        blank=True,
+        help_text='Pipeline step where the track failed; decides if it can be requeued.',
+    )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
     processed_at = models.DateTimeField(
@@ -77,5 +95,29 @@ class AudioTrack(models.Model):
     )
 
 
-    class Meta: 
+    class Meta:
         db_table = 'audio_tracks'
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(failure_stage__in=FailureStage.values) |
+                    models.Q(failure_stage__isnull=True)
+                ),
+                name="audio_tracks_valid_failure_stage",
+            )
+        ]
+
+    def mark_failed(self, stage:FailureStage, message:str) -> None:
+        # to easily fill the db field when an error occured raher than duplicating the four lines across all services that could return failure
+        self.status = self.StatusChoices.FAILED
+        self.failure_stage = stage
+        self.error_log = message
+        self.save(update_fields=['status', 'failure_stage', 'error_log', 'updated_at'])
+
+    @property
+    def can_requeue(self) -> bool:
+        # used by the requeue api or service
+        return (
+            self.status == self.StatusChoices.FAILED and
+            self.failure_stage in self.REQUEUEABLE_STAGES
+        )

@@ -16,6 +16,9 @@ class AudioProcessingError(Exception):
 
     pass
 
+class InvalidAudioError(AudioProcessingError):
+    """The uploaded file is not usable audio. Retrying cannot help."""
+
 
 def is_mp3_audio_file(audio_path: Path, timeout: float = 30.0) -> bool:
     """Return whether ffprobe finds an MP3 audio stream in the file."""

@@ -89,10 +89,11 @@ def dispatch_track_processing(track: AudioTrack) -> None:
                     status=AudioTrack.StatusChoices.PENDING,
                 ).update(
                     status=AudioTrack.StatusChoices.FAILED,
+                    failure_stage=AudioTrack.FailureStage.DISPATCH,
                     error_log=f"Processing task dispatch failed: {exc}",
                 )
                 raise
-    
+
     transaction.on_commit(enqueue_processing)   # add the task to queue only after the current db transaction is successfully committed
 
 
@@ -117,13 +118,14 @@ def handle_audio_upload(*, file_obj, title: str | None = None, user=None) -> Aud
         track.save(update_fields=['staging_file_path', 'status', 'updated_at'])
     except Exception as exc:
         delete_from_storage(file_path)
-        track.status = AudioTrack.StatusChoices.FAILED
-        track.error_log = f"Staging upload failed: {exc}"
-        track.save(update_fields=['status', 'error_log', 'updated_at'])
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.UPLOAD,
+            message=f"Staging upload failed: {exc}"
+        )
         raise
 
     dispatch_track_processing(track)
-    
+
     return track
 
 
@@ -157,14 +159,15 @@ def initiate_presigned_audio_upload(*, filename: str, content_type: str, title: 
 def complete_presigned_audio_upload(*, track: AudioTrack) -> AudioTrack:
     """ Called after browser finishes uploading to R2. Dispatches Celery."""
     if not key_exists(track.staging_file_path):
-        track.status = AudioTrack.StatusChoices.FAILED
-        track.error_log = "Upload verification failed: file not found in storage."
-        track.save(update_fields=["status", "error_log", "updated_at"])
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.UPLOAD,
+            message="Upload verification failed: file not found in storage."
+        )
         raise FileNotFoundError(f"Object {track.staging_file_path} not found in storage.")
-    
+
     track.status = AudioTrack.StatusChoices.PENDING
     track.save(update_fields=["status", "updated_at"])
-    
+
     dispatch_track_processing(track)
 
     return track
@@ -236,7 +239,18 @@ def build_playback_manifest_url(track: AudioTrack) -> str:
 
 
 def requeue_failed_track(*, track: AudioTrack) -> AudioTrack:
+    if not track.can_requeue:
+        if track.status != AudioTrack.StatusChoices.FAILED:
+            raise TrackNotRequeueableError("Track is not in FAILED state.")
+        if track.failure_stage == AudioTrack.FailureStage.INVALID_AUDIO:
+            raise TrackNotRequeueableError("File is not valid audio; please upload a different file.")
+        raise TrackNotRequeueableError("Upload did not complete; please re-upload.")
+
     if not track.staging_file_path or not key_exists(track.staging_file_path):
+        track.mark_failed(
+            stage=AudioTrack.FailureStage.UPLOAD,
+            message="Original audio missing from storage."
+        )
         raise TrackNotRequeueableError(
             "Original audio is no longer in storage; please re-upload."
         )
@@ -247,6 +261,7 @@ def requeue_failed_track(*, track: AudioTrack) -> AudioTrack:
             status=AudioTrack.StatusChoices.FAILED
         ).update(
             status=AudioTrack.StatusChoices.PENDING,
+            failure_stage=None,
             error_log="",
             updated_at=timezone.now()
         )
@@ -258,4 +273,3 @@ def requeue_failed_track(*, track: AudioTrack) -> AudioTrack:
 
     track.refresh_from_db()
     return track
-    

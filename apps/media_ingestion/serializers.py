@@ -79,10 +79,11 @@ class AudioTrackInitiateUploadSerializer(serializers.Serializer):
 
 class AudioTrackListSerializer(serializers.ModelSerializer):
     player_url = serializers.SerializerMethodField()
+    can_requeue = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = AudioTrack
-        fields = ('id', 'title', 'status', 'created_at', 'updated_at', 'player_url')
+        fields = ('id', 'title', 'status', 'can_requeue', 'created_at', 'updated_at', 'player_url')
 
     def get_player_url(self, track):
         return reverse('web:audio-player', kwargs={'track_id': track.pk})

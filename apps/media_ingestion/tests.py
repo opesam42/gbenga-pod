@@ -9,6 +9,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
@@ -21,11 +22,12 @@ from rest_framework.test import (
     force_authenticate,
 )
 
-from media_ingestion.models import AudioTrack
+from media_ingestion.models import AudioTrack, FailureStage
 from media_ingestion.serializers import AudioTrackUploadSerializer
 from media_ingestion.services import (
     TrackNotRequeueableError,
     build_playback_manifest_url,
+    complete_presigned_audio_upload,
     delete_audio_track_assets,
     handle_audio_upload,
     requeue_failed_track,
@@ -35,6 +37,62 @@ from media_ingestion.tasks import (
     process_audio_track,
 )
 from media_ingestion.views import AudioTrackUploadView
+from processing_engine.services import AudioProcessingError
+
+
+class AudioTrackFailureStageModelTests(TestCase):
+    def setUp(self):
+        self.track = AudioTrack.objects.create(
+            title='Model track',
+            status=AudioTrack.StatusChoices.PROCESSING,
+            staging_file_path='original_audio/model.mp3',
+        )
+
+    def test_mark_failed_persists_status_stage_and_message(self):
+        before = self.track.updated_at
+
+        self.track.mark_failed(FailureStage.PROCESSING, 'ffmpeg exploded')
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.PROCESSING)
+        self.assertEqual(self.track.error_log, 'ffmpeg exploded')
+        self.assertGreater(self.track.updated_at, before)
+
+    def test_can_requeue_depends_on_failure_stage(self):
+        cases = {
+            FailureStage.DISPATCH: True,
+            FailureStage.PROCESSING: True,
+            None: True,  # legacy rows failed before failure_stage existed
+            FailureStage.UPLOAD: False,
+            FailureStage.INVALID_AUDIO: False,
+        }
+        self.track.status = AudioTrack.StatusChoices.FAILED
+        for stage, expected in cases.items():
+            with self.subTest(stage=stage):
+                self.track.failure_stage = stage
+                self.assertIs(self.track.can_requeue, expected)
+
+    def test_can_requeue_is_false_when_track_is_not_failed(self):
+        self.track.failure_stage = FailureStage.DISPATCH
+        for track_status in [
+            AudioTrack.StatusChoices.UPLOADING,
+            AudioTrack.StatusChoices.PENDING,
+            AudioTrack.StatusChoices.PROCESSING,
+            AudioTrack.StatusChoices.READY,
+            AudioTrack.StatusChoices.DELETING,
+        ]:
+            with self.subTest(status=track_status):
+                self.track.status = track_status
+                self.assertFalse(self.track.can_requeue)
+
+    def test_db_rejects_unknown_failure_stage(self):
+        for bad_value in ['', 'JUNK']:
+            with self.subTest(value=bad_value):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    AudioTrack.objects.filter(pk=self.track.pk).update(
+                        failure_stage=bad_value
+                    )
 
 
 class RequeueFailedTrackServiceTests(TestCase):
@@ -56,7 +114,47 @@ class RequeueFailedTrackServiceTests(TestCase):
 
         self.assertEqual(result.status, AudioTrack.StatusChoices.PENDING)
         self.assertEqual(result.error_log, '')
+        self.assertIsNone(result.failure_stage)
         mock_delay.assert_called_once_with(str(self.track.pk))
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_requeue_clears_previous_failure_stage(self, _exists, mock_delay):
+        self.track.failure_stage = FailureStage.PROCESSING
+        self.track.save(update_fields=['failure_stage'])
+
+        with self.captureOnCommitCallbacks(execute=True):
+            result = requeue_failed_track(track=self.track)
+
+        self.assertEqual(result.status, AudioTrack.StatusChoices.PENDING)
+        self.assertIsNone(result.failure_stage)
+        mock_delay.assert_called_once()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists')
+    def test_non_requeueable_stages_are_rejected_without_calling_storage(
+        self, mock_exists, mock_delay
+    ):
+        cases = {
+            FailureStage.UPLOAD: 're-upload',
+            FailureStage.INVALID_AUDIO: 'different file',
+        }
+        for stage, expected_message in cases.items():
+            with self.subTest(stage=stage):
+                self.track.failure_stage = stage
+                self.track.save(update_fields=['failure_stage'])
+
+                with self.assertRaisesMessage(
+                    TrackNotRequeueableError, expected_message
+                ):
+                    requeue_failed_track(track=self.track)
+
+                self.track.refresh_from_db()
+                self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+                self.assertEqual(self.track.failure_stage, stage)
+
+        mock_exists.assert_not_called()
+        mock_delay.assert_not_called()
 
     @patch('media_ingestion.services.process_audio_track.delay')
     @patch('media_ingestion.services.key_exists', return_value=True)
@@ -107,6 +205,20 @@ class RequeueFailedTrackServiceTests(TestCase):
         mock_delay.assert_not_called()
 
     @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=False)
+    def test_missing_source_file_corrects_stage_to_upload(self, _exists, mock_delay):
+        self.track.failure_stage = FailureStage.PROCESSING
+        self.track.save(update_fields=['failure_stage'])
+
+        with self.assertRaises(TrackNotRequeueableError):
+            requeue_failed_track(track=self.track)
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.failure_stage, FailureStage.UPLOAD)
+        self.assertFalse(self.track.can_requeue)
+        mock_delay.assert_not_called()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
     @patch('media_ingestion.services.key_exists')
     def test_empty_staging_path_is_rejected_without_calling_storage(
         self, mock_exists, mock_delay
@@ -119,6 +231,44 @@ class RequeueFailedTrackServiceTests(TestCase):
 
         mock_exists.assert_not_called()
         mock_delay.assert_not_called()
+
+
+class CompletePresignedUploadServiceTests(TestCase):
+    def setUp(self):
+        self.track = AudioTrack.objects.create(
+            title='Presigned track',
+            status=AudioTrack.StatusChoices.UPLOADING,
+            staging_file_path='original_audio/presigned.mp3',
+        )
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=False)
+    def test_missing_object_marks_track_failed_at_upload_stage(
+        self, _exists, mock_delay
+    ):
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(FileNotFoundError):
+                complete_presigned_audio_upload(track=self.track)
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.UPLOAD)
+        self.assertIn('Upload verification failed', self.track.error_log)
+        self.assertFalse(self.track.can_requeue)
+        mock_delay.assert_not_called()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_existing_object_moves_track_to_pending_and_dispatches(
+        self, _exists, mock_delay
+    ):
+        with self.captureOnCommitCallbacks(execute=True):
+            complete_presigned_audio_upload(track=self.track)
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.PENDING)
+        self.assertIsNone(self.track.failure_stage)
+        mock_delay.assert_called_once_with(str(self.track.pk))
 
 
 class PlaybackManifestUrlServiceTests(TestCase):
@@ -291,6 +441,32 @@ class AudioTrackListApiTests(APITestCase):
         self.assertEqual(
             response.data[0]['player_url'],
             reverse('web:audio-player', kwargs={'track_id': owned_track.pk}),
+        )
+        self.assertIn('can_requeue', response.data[0])
+        self.assertNotIn('failure_stage', response.data[0])
+
+    def test_list_exposes_can_requeue_per_track(self):
+        retryable = self.make_track(user=self.user, title='Retryable')
+        retryable.mark_failed(FailureStage.PROCESSING, 'boom')
+        needs_reupload = self.make_track(user=self.user, title='Needs reupload')
+        needs_reupload.mark_failed(FailureStage.UPLOAD, 'gone')
+        ready = self.make_track(user=self.user, title='Ready')
+        AudioTrack.objects.filter(pk=ready.pk).update(
+            status=AudioTrack.StatusChoices.READY
+        )
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_id = {item['id']: item['can_requeue'] for item in response.data}
+        self.assertEqual(
+            by_id,
+            {
+                str(retryable.pk): True,
+                str(needs_reupload.pk): False,
+                str(ready.pk): False,
+            },
         )
 
     def test_list_requires_authentication(self):
@@ -470,6 +646,7 @@ class AudioTrackUploadSerializerTests(TestCase):
         failed_track = AudioTrack.objects.get(title='Example track')
         self.assertEqual(failed_track.status, AudioTrack.StatusChoices.FAILED)
         self.assertIn('storage write failed', failed_track.error_log)
+        self.assertEqual(failed_track.failure_stage, FailureStage.UPLOAD)
         self.assertEqual(default_storage.listdir('original_audio')[1], [])
 
     @patch('media_ingestion.serializers.magic.from_buffer', return_value='audio/mpeg')
@@ -559,6 +736,27 @@ class AudioTrackProcessingTaskTests(TestCase):
             },
         )
         self.assertIsNotNone(self.track.processed_at)
+        self.assertIsNone(self.track.failure_stage)
+
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
+    @patch('media_ingestion.tasks.HLSMuxerService.process_track')
+    def test_success_clears_previous_failure_stage(self, mock_process, mock_probe):
+        # A requeued track that failed before: success must leave no stale stage.
+        AudioTrack.objects.filter(pk=self.track.pk).update(
+            failure_stage=FailureStage.PROCESSING
+        )
+        mock_process.return_value = SimpleNamespace(
+            master_playlist_path='hls/track/master.m3u8',
+            integrated_loudness=-14.0,
+            loudness_range=5.0,
+            max_true_peak=-1.5,
+        )
+
+        process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.READY)
+        self.assertIsNone(self.track.failure_stage)
 
     @patch('media_ingestion.tasks.HLSMuxerService.process_track')
     @patch('media_ingestion.tasks.is_mp3_audio_file', return_value=True)
@@ -594,8 +792,42 @@ class AudioTrackProcessingTaskTests(TestCase):
         self.track.refresh_from_db()
         self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
         self.assertIn('valid MP3 audio stream', self.track.error_log)
+        self.assertEqual(self.track.failure_stage, FailureStage.INVALID_AUDIO)
+        self.assertFalse(self.track.can_requeue)
         mock_probe.assert_called_once()
         mock_process.assert_not_called()
+
+    @patch('media_ingestion.tasks.HLSMuxerService.process_track')
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=False)
+    def test_invalid_non_mp3_audio_is_marked_invalid_audio(
+        self, mock_probe, mock_process
+    ):
+        process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.INVALID_AUDIO)
+        self.assertIn('valid audio stream', self.track.error_log)
+        mock_probe.assert_called_once()
+        mock_process.assert_not_called()
+
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
+    @patch(
+        'media_ingestion.tasks.HLSMuxerService.process_track',
+        side_effect=AudioProcessingError('ffmpeg exited with code 1'),
+    )
+    def test_processing_error_marks_processing_stage_without_retry(
+        self, mock_process, mock_probe
+    ):
+        with patch.object(process_audio_track, 'retry') as mock_retry:
+            process_audio_track.run(str(self.track.pk))
+
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.PROCESSING)
+        self.assertIn('ffmpeg exited with code 1', self.track.error_log)
+        self.assertTrue(self.track.can_requeue)
+        mock_retry.assert_not_called()
 
     @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
     @patch(
@@ -611,6 +843,7 @@ class AudioTrackProcessingTaskTests(TestCase):
         self.track.refresh_from_db()
         self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
         self.assertIn('time limit', self.track.error_log)
+        self.assertEqual(self.track.failure_stage, FailureStage.PROCESSING)
         mock_retry.assert_not_called()
 
     def test_task_time_limits_come_from_settings(self):
@@ -642,6 +875,27 @@ class AudioTrackProcessingTaskTests(TestCase):
         mock_retry.assert_called_once()
         self.track.refresh_from_db()
         self.assertEqual(self.track.status, AudioTrack.StatusChoices.PENDING)
+        self.assertIsNone(self.track.failure_stage)
+
+    @patch('media_ingestion.tasks.is_valid_audio_file', return_value=True)
+    @patch(
+        'media_ingestion.tasks.HLSMuxerService.process_track',
+        side_effect=RuntimeError('R2 hiccup'),
+    )
+    def test_unexpected_error_after_last_retry_marks_processing_stage(
+        self, mock_process, mock_probe
+    ):
+        # max_retries=0 makes the first attempt the last one.
+        with patch.object(process_audio_track, 'max_retries', 0), \
+                patch.object(process_audio_track, 'retry') as mock_retry:
+            with self.assertRaisesMessage(RuntimeError, 'R2 hiccup'):
+                process_audio_track.run(str(self.track.pk))
+
+        mock_retry.assert_not_called()
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.PROCESSING)
+        self.assertIn('Unexpected system exception', self.track.error_log)
 
 
 class AudioPlayerTests(TestCase):
@@ -867,6 +1121,30 @@ class AudioTrackRequeueApiTests(APITestCase):
         self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
         mock_delay.assert_not_called()
 
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_requeue_invalid_audio_track_returns_409(self, _exists, mock_delay):
+        self.track.mark_failed(FailureStage.INVALID_AUDIO, 'not audio')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn('different file', response.data['detail'])
+        mock_delay.assert_not_called()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_requeue_upload_failed_track_returns_409(self, _exists, mock_delay):
+        self.track.mark_failed(FailureStage.UPLOAD, 'upload broke')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn('re-upload', response.data['detail'])
+        mock_delay.assert_not_called()
+
 
 class AudioTrackRequeueQueueDownApiTests(APITransactionTestCase):
     """Uses real commits: in APITestCase on_commit never fires inside the
@@ -906,6 +1184,8 @@ class AudioTrackRequeueQueueDownApiTests(APITransactionTestCase):
         self.track.refresh_from_db()
         self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
         self.assertIn('dispatch failed', self.track.error_log)
+        self.assertEqual(self.track.failure_stage, FailureStage.DISPATCH)
+        self.assertTrue(self.track.can_requeue)
 
 
 class AudioTrackDeleteApiTests(APITestCase):
