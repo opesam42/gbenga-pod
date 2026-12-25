@@ -31,10 +31,6 @@ QUEUE_UNAVAILABLE_DETAIL = (
 )
 
 
-UPLOAD_NOT_FOUND_DETAIL = (
-    "Your file didn't reach storage. Please upload it again."
-)
-
 
 def _queue_unavailable_response(exc, request, http_status):
     track = exc.track
@@ -109,11 +105,10 @@ class AudioTrackCompleteUploadView(APIView):
     def post(self, request, track_id):
         track = get_object_or_404(AudioTrack, pk=track_id, user=request.user)
         try:
-            complete_presigned_audio_upload(track=track)
+            track = complete_presigned_audio_upload(track=track)
         except ProcessingQueueUnavailableError as exc:
             return _queue_unavailable_response(exc, request, status.HTTP_202_ACCEPTED)
         except FileNotFoundError:
-            # The browser's PUT never reached storage. The service has marked the
             # track FAILED/UPLOAD (not retryable); return it so the frontend can
             # show it and tell the user to upload again.
             track.refresh_from_db()
@@ -122,10 +117,10 @@ class AudioTrackCompleteUploadView(APIView):
                 {**data, "detail": "Your file didn't reach storage. Please upload it again."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        return Response({
-            "status": track.status,
-            "track_id": str(track.id),
-        }, status=status.HTTP_200_OK)
+        # Full track (not just status): a repeat call on an already-FAILED track
+        # must still give the frontend an id to render.
+        data = AudioTrackListSerializer(instance=track, context={"request": request}).data
+        return Response({**data, "track_id": str(track.id)}, status=status.HTTP_200_OK)
 
 
 CompletedUploadView = AudioTrackCompleteUploadView

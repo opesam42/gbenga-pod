@@ -165,17 +165,39 @@ def initiate_presigned_audio_upload(*, filename: str, content_type: str, title: 
 
 
 def complete_presigned_audio_upload(*, track: AudioTrack) -> AudioTrack:
-    """ Called after browser finishes uploading to R2. Dispatches Celery."""
+    """ Called after browser finishes uploading to R2. Dispatches Celery. Only track with status UPLOADING will be accepted here"""
+    if track.status != AudioTrack.StatusChoices.UPLOADING:
+        return track
+    
     if not key_exists(track.staging_file_path):
-        track.mark_failed(
-            stage=AudioTrack.FailureStage.UPLOAD,
-            message="Upload verification failed: file not found in storage."
+        failed = AudioTrack.objects.filter(
+            pk=track.pk,
+            status=AudioTrack.StatusChoices.UPLOADING,
+        ).update(
+            status=AudioTrack.StatusChoices.FAILED,
+            failure_stage=AudioTrack.FailureStage.UPLOAD,
+            error_log="Upload verification failed: file not found in storage.",
+            updated_at=timezone.now(),
         )
-        raise FileNotFoundError(f"Object {track.staging_file_path} not found in storage.")
+        track.refresh_from_db()
+        if failed:
+            raise FileNotFoundError(f"Object {track.staging_file_path} not found in storage.")
+        
+        return track
 
-    track.status = AudioTrack.StatusChoices.PENDING
-    track.save(update_fields=["status", "updated_at"])
+    # Only one concurrent request can move UPLOADING -> PENDING.
+    claimed = AudioTrack.objects.filter(
+        pk=track.pk,
+        status=AudioTrack.StatusChoices.UPLOADING,
+    ).update(
+        status=AudioTrack.StatusChoices.PENDING,
+        updated_at=timezone.now(),  # .update() skips auto_now
+    )
+    track.refresh_from_db()
 
+    if not claimed:
+        return track
+    
     dispatch_track_processing(track)
 
     return track

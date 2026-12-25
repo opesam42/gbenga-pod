@@ -270,6 +270,70 @@ class CompletePresignedUploadServiceTests(TestCase):
         self.assertIsNone(self.track.failure_stage)
         mock_delay.assert_called_once_with(str(self.track.pk))
 
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_second_complete_is_a_noop_and_dispatches_once(self, _exists, mock_delay):
+        with self.captureOnCommitCallbacks(execute=True):
+            complete_presigned_audio_upload(track=self.track)
+            result = complete_presigned_audio_upload(track=self.track)
+
+        self.assertEqual(result.status, AudioTrack.StatusChoices.PENDING)
+        mock_delay.assert_called_once()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_stale_concurrent_complete_dispatches_once(self, _exists, mock_delay):
+        # Both loaded while UPLOADING: only the DB-level update can stop the second.
+        stale = AudioTrack.objects.get(pk=self.track.pk)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            complete_presigned_audio_upload(track=self.track)
+            result = complete_presigned_audio_upload(track=stale)
+
+        self.assertEqual(result.status, AudioTrack.StatusChoices.PENDING)
+        mock_delay.assert_called_once()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists')
+    def test_non_uploading_tracks_are_left_alone(self, mock_exists, mock_delay):
+        for track_status in [
+            AudioTrack.StatusChoices.PENDING,
+            AudioTrack.StatusChoices.PROCESSING,
+            AudioTrack.StatusChoices.READY,
+            AudioTrack.StatusChoices.FAILED,
+            AudioTrack.StatusChoices.DELETING,
+        ]:
+            with self.subTest(status=track_status):
+                AudioTrack.objects.filter(pk=self.track.pk).update(status=track_status)
+                self.track.refresh_from_db()
+
+                result = complete_presigned_audio_upload(track=self.track)
+
+                self.assertEqual(result.status, track_status)
+                self.track.refresh_from_db()
+                self.assertEqual(self.track.status, track_status)
+
+        mock_exists.assert_not_called()
+        mock_delay.assert_not_called()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=False)
+    def test_stale_missing_file_does_not_overwrite_a_completed_track(
+        self, _exists, mock_delay
+    ):
+        # Another request already moved it to PENDING; this stale one sees "missing".
+        stale = AudioTrack.objects.get(pk=self.track.pk)
+        AudioTrack.objects.filter(pk=self.track.pk).update(
+            status=AudioTrack.StatusChoices.PENDING
+        )
+
+        result = complete_presigned_audio_upload(track=stale)  # must not raise
+
+        self.assertEqual(result.status, AudioTrack.StatusChoices.PENDING)
+        self.assertIsNone(result.failure_stage)
+        self.assertFalse(result.error_log)  # not overwritten with the 'missing' message
+        mock_delay.assert_not_called()
+
 
 class AudioTrackCompleteUploadApiTests(APITestCase):
     def setUp(self):
@@ -322,7 +386,43 @@ class AudioTrackCompleteUploadApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], AudioTrack.StatusChoices.PENDING)
+        self.assertEqual(response.data['id'], str(self.track.pk))
+        self.assertEqual(response.data['track_id'], str(self.track.pk))
+        self.assertIn('can_requeue', response.data)
         mock_delay.assert_called_once_with(str(self.track.pk))
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists')
+    def test_complete_on_failed_track_returns_full_track_without_dispatch(
+        self, mock_exists, mock_delay
+    ):
+        # The frontend treats any FAILED response as a full track; the body
+        # must carry an id even when complete is a no-op.
+        self.track.mark_failed(FailureStage.PROCESSING, 'boom')
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['id'], str(self.track.pk))
+        self.assertEqual(response.data['status'], AudioTrack.StatusChoices.FAILED)
+        self.assertIs(response.data['can_requeue'], True)
+        mock_exists.assert_not_called()
+        mock_delay.assert_not_called()
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_double_complete_via_api_dispatches_once(self, _exists, mock_delay):
+        self.client.force_authenticate(user=self.user)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            first = self.client.post(self.url)
+            second = self.client.post(self.url)
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.data['status'], AudioTrack.StatusChoices.PENDING)
+        mock_delay.assert_called_once()
 
     @patch('media_ingestion.services.key_exists')
     def test_other_users_track_returns_plain_404_without_touching_it(self, mock_exists):
