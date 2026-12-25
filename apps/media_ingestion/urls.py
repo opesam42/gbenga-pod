@@ -6,6 +6,7 @@ from media_ingestion.views import (
     AudioTrackPlaybackView,
     AudioTrackUploadView,
     AudioTrackDetailView,
+    AudioTrackRequeueView
 )
 
 app_name = 'media_ingestion'
@@ -28,5 +29,10 @@ urlpatterns = [
         'tracks/<uuid:track_id>/playback/',
         AudioTrackPlaybackView.as_view(),
         name='track-playback',
+    ),
+    path(
+        'tracks/<uuid:track_id>/requeue/',
+        AudioTrackRequeueView.as_view(),
+        name='track-requeue',
     ),
 ]

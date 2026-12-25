@@ -26,6 +26,10 @@ from media_ingestion.tasks import process_audio_track
 logger = logging.getLogger(__name__)
 
 
+class TrackNotRequeueableError(Exception):
+    """Raised when a failed track cannot be sent back for processing."""
+
+
 def validate_audio_title(title: str) -> str:
     sanitized = title.strip()
     if not sanitized:
@@ -229,3 +233,29 @@ def build_playback_manifest_url(track: AudioTrack) -> str:
         f"{worker_url}/hls/{track.pk}/master.m3u8?"
         f"{urlencode({'token': token})}"
     )
+
+
+def requeue_failed_track(*, track: AudioTrack) -> AudioTrack:
+    if not track.staging_file_path or not key_exists(track.staging_file_path):
+        raise TrackNotRequeueableError(
+            "Original audio is no longer in storage; please re-upload."
+        )
+
+    with transaction.atomic():
+        updated = AudioTrack.objects.filter(
+            pk=track.pk,
+            status=AudioTrack.StatusChoices.FAILED
+        ).update(
+            status=AudioTrack.StatusChoices.PENDING,
+            error_log="",
+            updated_at=timezone.now()
+        )
+
+        if not updated:
+            raise TrackNotRequeueableError("Track is no longer in FAILED state")
+
+        dispatch_track_processing(track)
+
+    track.refresh_from_db()
+    return track
+    

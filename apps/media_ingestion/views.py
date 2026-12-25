@@ -5,7 +5,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from kombu.exceptions import OperationalError  
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import (
     AudioTrackInitiateUploadSerializer,
@@ -17,6 +17,8 @@ from media_ingestion.services import (
     complete_presigned_audio_upload,
     handle_audio_upload,
     initiate_presigned_audio_upload,
+    TrackNotRequeueableError,
+    requeue_failed_track
 )
 from media_ingestion.tasks import delete_audio_track_assets_task
 
@@ -133,3 +135,24 @@ class AudioTrackDetailView(APIView):
         # 2. Dispatch background task to purge S3 files & remove DB row
         delete_audio_track_assets_task.delay(str(track.id))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+class AudioTrackRequeueView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, track_id):
+        # service does not check who owns the track, so api should do the check
+        track = get_object_or_404(AudioTrack, pk=track_id, user=request.user)
+
+        try:
+            track = requeue_failed_track(track=track)
+        except TrackNotRequeueableError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        # catch enqueueing error
+        except OperationalError:
+            return Response(
+                {"detail": "Processing queue is unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+
+        serializer = AudioTrackListSerializer(instance=track, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_202_ACCEPTED)
