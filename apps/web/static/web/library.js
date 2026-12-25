@@ -427,16 +427,16 @@
                         : String(fileErrors);
                 }
 
-                const titleErrors = data?.title;
-                if (titleErrors) {
-                    return Array.isArray(titleErrors)
-                        ? titleErrors.join(' ')
-                        : String(titleErrors);
-                }
-
+                // detail before title: error bodies that carry a whole track
+                // (e.g. 404 from upload/complete) have a plain-string `title`.
                 const detail = data?.detail || data?.non_field_errors;
                 if (detail) {
                     return Array.isArray(detail) ? detail.join(' ') : String(detail);
+                }
+
+                const titleErrors = data?.title;
+                if (Array.isArray(titleErrors)) {
+                    return titleErrors.join(' ');
                 }
 
                 return 'The upload could not be completed. Please try again.';

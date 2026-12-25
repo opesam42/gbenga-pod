@@ -271,6 +271,77 @@ class CompletePresignedUploadServiceTests(TestCase):
         mock_delay.assert_called_once_with(str(self.track.pk))
 
 
+class AudioTrackCompleteUploadApiTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            email='complete-owner@example.com',
+            password='TestPassword123!',
+        )
+        self.other_user = user_model.objects.create_user(
+            email='complete-other@example.com',
+            password='TestPassword123!',
+        )
+        self.track = AudioTrack.objects.create(
+            user=self.user,
+            title='Presigned episode',
+            status=AudioTrack.StatusChoices.UPLOADING,
+            staging_file_path='original_audio/presigned-episode.mp3',
+        )
+        self.url = reverse(
+            'media_ingestion:track-upload-complete', kwargs={'track_id': self.track.pk}
+        )
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=False)
+    def test_missing_object_returns_404_with_failed_track(self, _exists, mock_delay):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(response.data['id'], str(self.track.pk))
+        self.assertEqual(response.data['status'], AudioTrack.StatusChoices.FAILED)
+        self.assertIs(response.data['can_requeue'], False)
+        self.assertIn('upload it again', response.data['detail'])
+        mock_delay.assert_not_called()
+
+        # The row is kept (FAILED/UPLOAD), not deleted.
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.FAILED)
+        self.assertEqual(self.track.failure_stage, FailureStage.UPLOAD)
+
+    @patch('media_ingestion.services.process_audio_track.delay')
+    @patch('media_ingestion.services.key_exists', return_value=True)
+    def test_existing_object_returns_200_and_dispatches(self, _exists, mock_delay):
+        self.client.force_authenticate(user=self.user)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['status'], AudioTrack.StatusChoices.PENDING)
+        mock_delay.assert_called_once_with(str(self.track.pk))
+
+    @patch('media_ingestion.services.key_exists')
+    def test_other_users_track_returns_plain_404_without_touching_it(self, mock_exists):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertNotIn('id', response.data)  # no track leaked to another user
+        mock_exists.assert_not_called()
+        self.track.refresh_from_db()
+        self.assertEqual(self.track.status, AudioTrack.StatusChoices.UPLOADING)
+
+    def test_complete_requires_authentication(self):
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
 class PlaybackManifestUrlServiceTests(TestCase):
     def setUp(self):
         self.track = AudioTrack.objects.create(

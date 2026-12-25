@@ -5,6 +5,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from kombu.exceptions import OperationalError  
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import (
     AudioTrackInitiateUploadSerializer,
@@ -27,6 +28,11 @@ from media_ingestion.tasks import delete_audio_track_assets_task
 QUEUE_UNAVAILABLE_DETAIL = (
     "Your file was saved, but processing couldn't start. "
     "Use Retry on the track in a moment."
+)
+
+
+UPLOAD_NOT_FOUND_DETAIL = (
+    "Your file didn't reach storage. Please upload it again."
 )
 
 
@@ -106,6 +112,16 @@ class AudioTrackCompleteUploadView(APIView):
             complete_presigned_audio_upload(track=track)
         except ProcessingQueueUnavailableError as exc:
             return _queue_unavailable_response(exc, request, status.HTTP_202_ACCEPTED)
+        except FileNotFoundError:
+            # The browser's PUT never reached storage. The service has marked the
+            # track FAILED/UPLOAD (not retryable); return it so the frontend can
+            # show it and tell the user to upload again.
+            track.refresh_from_db()
+            data = AudioTrackListSerializer(instance=track, context={"request": request}).data
+            return Response(
+                {**data, "detail": "Your file didn't reach storage. Please upload it again."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response({
             "status": track.status,
             "track_id": str(track.id),
