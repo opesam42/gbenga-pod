@@ -29,6 +29,13 @@ logger = logging.getLogger(__name__)
 class TrackNotRequeueableError(Exception):
     """Raised when a failed track cannot be sent back for processing."""
 
+class ProcessingQueueUnavailableError(Exception):
+    """The track is saved but its processing task could not be queued.
+    The track is already marked FAILED/DISPATCH (retryable) when this is raised.
+    """
+    def __init__(self, track: AudioTrack, cause: Exception):
+        super().__init__(f"Processing queue unavailable: {cause}")
+        self.track = track
 
 def validate_audio_title(title: str) -> str:
     sanitized = title.strip()
@@ -91,8 +98,9 @@ def dispatch_track_processing(track: AudioTrack) -> None:
                     status=AudioTrack.StatusChoices.FAILED,
                     failure_stage=AudioTrack.FailureStage.DISPATCH,
                     error_log=f"Processing task dispatch failed: {exc}",
+                    updated_at=timezone.now(),  # .update() skips auto_now
                 )
-                raise
+                raise ProcessingQueueUnavailableError(track, exc) from exc
 
     transaction.on_commit(enqueue_processing)   # add the task to queue only after the current db transaction is successfully committed
 

@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
     max_retries=3,
     default_retry_delay=60,
     acks_late=True,
+    ignore_result=True,
     soft_time_limit=settings.AUDIO_TASK_SOFT_TIME_LIMIT,
     time_limit=settings.AUDIO_TASK_HARD_TIME_LIMIT,
 )
@@ -172,6 +173,7 @@ def process_audio_track(self, track_id: str) -> None:
     max_retries=3,
     default_retry_delay=30,
     acks_late=True,
+    ignore_result=True
 )
 def delete_audio_track_assets_task(self, track_id: str) -> None:
     from media_ingestion.services import delete_audio_track_assets

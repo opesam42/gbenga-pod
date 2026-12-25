@@ -10,6 +10,7 @@
             uploadFilename: '',
             uploadError: '',
             uploadSuccess: '',
+            uploadNeedsRetry: false,
             uploadTrayOpen: false,
             activeSection: 'all',
             error: '',
@@ -299,6 +300,7 @@
                 this.uploadFilename = file.name;
                 this.uploadError = '';
                 this.uploadSuccess = '';
+                this.uploadNeedsRetry = false;
                 this.uploadTrayOpen = true;
 
                 const usePresigned = this.$root.dataset.usePresigned === 'true';
@@ -347,15 +349,19 @@
                             this.config,
                         );
 
-                        track = {
-                            id: track_id,
-                            title: file.name,
-                            status: completeResponse.status || 'PENDING',
-                            can_requeue: false,
-                            created_at: new Date().toISOString(),
-                            updated_at: new Date().toISOString(),
-                            player_url: `/player/${track_id}/`,
-                        };
+                        // 202 + FAILED: the file is in storage but the queue was down.
+                        // The response is then the full track (can_requeue, detail).
+                        track = completeResponse?.status === 'FAILED'
+                            ? completeResponse
+                            : {
+                                id: track_id,
+                                title: file.name,
+                                status: completeResponse.status || 'PENDING',
+                                can_requeue: false,
+                                created_at: new Date().toISOString(),
+                                updated_at: new Date().toISOString(),
+                                player_url: `/player/${track_id}/`,
+                            };
                     } else {
                         // --- 2. LOCAL DEV MULTIPART FORM FLOW ---
                         const formData = new FormData();
@@ -379,9 +385,17 @@
                         ];
                         this.processTrackLinks();
                     }
-                    this.uploadSuccess = 'Upload complete · processing started';
-                    this.activeSection = 'processing';
-                    this.schedulePolling();
+                    if (track?.status === 'FAILED') {
+                        // Saved, but processing could not be queued: the user can Retry.
+                        this.uploadSuccess = track.detail
+                            || "Uploaded, but processing couldn't start. Use Retry on the track.";
+                        this.uploadNeedsRetry = true;
+                        this.activeSection = 'failed';
+                    } else {
+                        this.uploadSuccess = 'Upload complete · processing started';
+                        this.activeSection = 'processing';
+                        this.schedulePolling();
+                    }
                 } catch (error) {
                     if (error instanceof window.podcastApi.ApiError) {
                         if (error.status === 401) {
@@ -392,6 +406,13 @@
                     } else {
                         this.uploadError = error.message || 'The upload was interrupted. Check your connection and try again.';
                         console.error('Audio upload failed.', error);
+                    }
+                    // The server may still have created a (FAILED) track before
+                    // erroring: reload so it shows up instead of vanishing.
+                    try {
+                        await this.refreshTracks();
+                    } catch (refreshError) {
+                        console.error('Failed to refresh tracks after upload error.', refreshError);
                     }
                 } finally {
                     this.uploading = false;

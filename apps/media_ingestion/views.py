@@ -5,7 +5,6 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from kombu.exceptions import OperationalError  
 from media_ingestion.models import AudioTrack
 from media_ingestion.serializers import (
     AudioTrackInitiateUploadSerializer,
@@ -18,9 +17,25 @@ from media_ingestion.services import (
     handle_audio_upload,
     initiate_presigned_audio_upload,
     TrackNotRequeueableError,
+    ProcessingQueueUnavailableError,
     requeue_failed_track
 )
 from media_ingestion.tasks import delete_audio_track_assets_task
+
+
+
+QUEUE_UNAVAILABLE_DETAIL = (
+    "Your file was saved, but processing couldn't start. "
+    "Use Retry on the track in a moment."
+)
+
+
+def _queue_unavailable_response(exc, request, http_status):
+    track = exc.track
+    track.refresh_from_db()   # pick up FAILED/DISPATCH written by .update()
+    data = AudioTrackListSerializer(instance=track, context={"request": request}).data
+    return Response({**data, "detail": QUEUE_UNAVAILABLE_DETAIL}, status=http_status)
+
 
 class AudioTrackListView(APIView):
     permission_classes = [IsAuthenticated]
@@ -46,11 +61,15 @@ class AudioTrackUploadView(APIView):
         serializer.is_valid(raise_exception=True)
 
         user = request.user if request.user and request.user.is_authenticated else None
-        track = handle_audio_upload(
-            file_obj=serializer.validated_data['file'],
-            title=serializer.validated_data.get('title'),
-            user=user,
-        )
+
+        try:
+            track = handle_audio_upload(
+                file_obj=serializer.validated_data['file'],
+                title=serializer.validated_data.get('title'),
+                user=user,
+            )
+        except ProcessingQueueUnavailableError as exc:
+            return _queue_unavailable_response(exc, request, status.HTTP_202_ACCEPTED)
 
         response_serializer = AudioTrackListSerializer(
             instance=track,
@@ -83,7 +102,10 @@ class AudioTrackCompleteUploadView(APIView):
 
     def post(self, request, track_id):
         track = get_object_or_404(AudioTrack, pk=track_id, user=request.user)
-        complete_presigned_audio_upload(track=track)
+        try:
+            complete_presigned_audio_upload(track=track)
+        except ProcessingQueueUnavailableError as exc:
+            return _queue_unavailable_response(exc, request, status.HTTP_202_ACCEPTED)
         return Response({
             "status": track.status,
             "track_id": str(track.id),
@@ -147,11 +169,10 @@ class AudioTrackRequeueView(APIView):
             track = requeue_failed_track(track=track)
         except TrackNotRequeueableError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        # catch enqueueing error
-        except OperationalError:
+        except ProcessingQueueUnavailableError:
             return Response(
-                {"detail": "Processing queue is unavailable"},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE
+                {"detail": "Processing queue is unavailable. Try again in a moment."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
         serializer = AudioTrackListSerializer(instance=track, context={"request": request})

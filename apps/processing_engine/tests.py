@@ -1,5 +1,7 @@
+import shutil
 import subprocess
 import tempfile
+from unittest import skipUnless
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +11,7 @@ from django.test import SimpleTestCase
 from .services import (
     AudioProcessingError,
     HLSMuxerService,
+    can_decode_audio,
     get_audio_duration,
     is_mp3_audio_file,
     is_valid_audio_file,
@@ -227,3 +230,91 @@ class HLSMuxerServiceTests(SimpleTestCase):
             float(output_analysis["input_lra"]),
             muxer.target_lra + 0.5,
         )
+
+
+class CanDecodeAudioTests(SimpleTestCase):
+    """The 5-second decode check that catches garbage ffprobe lets through."""
+
+    def _result(self, returncode, stderr=""):
+        return subprocess.CompletedProcess(
+            args=["ffmpeg"], returncode=returncode, stdout="", stderr=stderr
+        )
+
+    @patch.object(HLSMuxerService, "_execute_cmd")
+    def test_clean_decode_returns_true(self, mock_exec):
+        mock_exec.return_value = self._result(0)
+
+        self.assertTrue(can_decode_audio(Path("/tmp/ok.mp3")))
+
+    @patch.object(HLSMuxerService, "_execute_cmd")
+    def test_decode_error_returns_false(self, mock_exec):
+        mock_exec.return_value = self._result(
+            69, stderr="Decode error rate 1 exceeds maximum 0.666667"
+        )
+
+        self.assertFalse(can_decode_audio(Path("/tmp/garbage.mp3")))
+
+    @patch.object(HLSMuxerService, "_execute_cmd")
+    def test_killed_by_signal_raises_retryable_error(self, mock_exec):
+        # Negative return code = killed (e.g. OOM): the file isn't proven bad,
+        # so this must stay a retryable AudioProcessingError, not "invalid".
+        mock_exec.return_value = self._result(-9)
+
+        with self.assertRaisesMessage(AudioProcessingError, "signal 9"):
+            can_decode_audio(Path("/tmp/ok.mp3"))
+
+    @patch.object(
+        HLSMuxerService,
+        "_execute_cmd",
+        side_effect=AudioProcessingError("Command 'ffmpeg' timed out after 30.0 seconds."),
+    )
+    def test_timeout_propagates_as_retryable_error(self, _mock_exec):
+        with self.assertRaisesMessage(AudioProcessingError, "timed out"):
+            can_decode_audio(Path("/tmp/slow.mp3"))
+
+    @patch.object(HLSMuxerService, "_execute_cmd")
+    def test_command_limits_decode_to_first_seconds_and_does_not_raise(self, mock_exec):
+        mock_exec.return_value = self._result(0)
+
+        can_decode_audio(Path("/tmp/ok.mp3"), seconds=5.0, timeout=12.0)
+
+        cmd = mock_exec.call_args.args[0]
+        self.assertEqual(cmd[0], "ffmpeg")
+        # -t before -i makes it an input option: only the first N seconds are read.
+        self.assertLess(cmd.index("-t"), cmd.index("-i"))
+        self.assertEqual(cmd[cmd.index("-t") + 1], "5.0")
+        self.assertEqual(cmd[cmd.index("-i") + 1], "/tmp/ok.mp3")
+        self.assertEqual(mock_exec.call_args.kwargs["timeout"], 12.0)
+        self.assertIs(mock_exec.call_args.kwargs["check"], False)
+
+
+@skipUnless(shutil.which("ffmpeg"), "ffmpeg binary not installed")
+class CanDecodeAudioRealFfmpegTests(SimpleTestCase):
+    """Runs the real ffmpeg binary: proves the check works on actual bytes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def test_real_mp3_decodes(self):
+        path = self.dir / "tone.mp3"
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-v", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                "-c:a", "libmp3lame", str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+        self.assertTrue(can_decode_audio(path))
+
+    def test_zero_bytes_named_mp3_is_rejected(self):
+        # ffprobe says this "has an mp3 stream"; decoding proves it doesn't.
+        path = self.dir / "fake.mp3"
+        path.write_bytes(b"\x00" * 200_000)
+
+        self.assertTrue(is_mp3_audio_file(path))  # the original gap
+        self.assertFalse(can_decode_audio(path))
