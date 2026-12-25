@@ -17,6 +17,8 @@
             trackPendingDeletion: null,
             isDeleting: false,
             deleteError: '',
+            requeueingIds: {},
+            trackErrors: {},
             pollTimer: null,
             polling: false,
             sections: [
@@ -208,6 +210,76 @@
                 }
             },
 
+            async requeueTrack(track) {
+                const trackId = track.id;
+                if (this.requeueingIds[trackId]) {
+                    return;
+                }
+
+                const requeueUrlPattern = this.$root.dataset.requeueTrackUrlPattern;
+                if (!requeueUrlPattern) {
+                    console.error('requeueTrackUrlPattern is missing from root dataset.');
+                    return;
+                }
+                const requeueUrl = requeueUrlPattern.replace(
+                    '00000000-0000-0000-0000-000000000000',
+                    trackId,
+                );
+
+                this.requeueingIds = { ...this.requeueingIds, [trackId]: true };
+                this.trackErrors = { ...this.trackErrors, [trackId]: '' };
+
+                try {
+                    const updatedTrack = await window.podcastApi.request(
+                        requeueUrl,
+                        { method: 'POST' },
+                        this.config,
+                    );
+                    this.tracks = this.tracks.map((existing) =>
+                        existing.id === trackId ? updatedTrack : existing
+                    );
+                    this.processTrackLinks();
+                    // The track is PENDING again: poll until it is READY or FAILED.
+                    this.schedulePolling();
+                } catch (error) {
+                    if (error instanceof window.podcastApi.ApiError) {
+                        if (error.status === 401) {
+                            window.location.replace(this.$root.dataset.authUrl);
+                            return;
+                        }
+                        if (error.status === 409) {
+                            this.trackErrors = {
+                                ...this.trackErrors,
+                                [trackId]: error.data?.detail || 'This track can no longer be retried.',
+                            };
+                            // The backend may have changed the track (e.g. source file
+                            // missing → no longer retryable), so reload the list.
+                            try {
+                                await this.refreshTracks();
+                            } catch (refreshError) {
+                                console.error('Failed to refresh tracks after requeue conflict.', refreshError);
+                            }
+                            return;
+                        }
+                        if (error.status === 503) {
+                            this.trackErrors = {
+                                ...this.trackErrors,
+                                [trackId]: 'Processing queue is busy. Try again in a moment.',
+                            };
+                            return;
+                        }
+                    }
+                    console.error('Failed to requeue track.', error);
+                    this.trackErrors = {
+                        ...this.trackErrors,
+                        [trackId]: 'Could not retry this track. Please try again.',
+                    };
+                } finally {
+                    const { [trackId]: _done, ...rest } = this.requeueingIds;
+                    this.requeueingIds = rest;
+                }
+            },
+
             chooseFile() {
                 if (!this.uploading) {
                     this.uploadError = '';
@@ -279,6 +351,7 @@
                             id: track_id,
                             title: file.name,
                             status: completeResponse.status || 'PENDING',
+                            can_requeue: false,
                             created_at: new Date().toISOString(),
                             updated_at: new Date().toISOString(),
                             player_url: `/player/${track_id}/`,

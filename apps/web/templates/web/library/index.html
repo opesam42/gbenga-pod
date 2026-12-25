@@ -18,6 +18,7 @@
     data-initiate-upload-url="{{ upload_initiate_api_url }}"
     data-complete-upload-url-pattern="{{ upload_complete_api_url_pattern }}"
     data-delete-track-url-pattern="{{ delete_track_api_url_pattern }}"
+    data-requeue-track-url-pattern="{{ requeue_track_api_url_pattern }}"
     data-auth-url="{{ auth_url }}"
 >
     <header class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
@@ -136,6 +137,16 @@
                         <div class="min-w-0">
                             <h2 class="truncate font-semibold text-white" x-text="track.title"></h2>
                             <p class="mt-1 text-sm text-stone-500" x-text="`Added ${formatDate(track.created_at)}`"></p>
+                            <p
+                                x-show="track.status === 'FAILED' && !track.can_requeue && !trackErrors[track.id]"
+                                class="mt-1 text-sm text-stone-400"
+                            >This file couldn’t be processed. Please upload it again.</p>
+                            <p
+                                x-show="trackErrors[track.id]"
+                                x-text="trackErrors[track.id]"
+                                class="mt-1 text-sm text-rose-300"
+                                role="alert"
+                            ></p>
                         </div>
                         <div class="flex items-center gap-4">
                             <span
@@ -149,6 +160,15 @@
                                 hx-boost="true"
                                 class="font-semibold text-orange-300 hover:text-orange-200"
                             >Open player</a>
+                            <button
+                                x-show="track.status === 'FAILED' && track.can_requeue"
+                                type="button"
+                                @click="requeueTrack(track)"
+                                :disabled="requeueingIds[track.id]"
+                                class="font-semibold text-orange-300 hover:text-orange-200 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                                <span x-text="requeueingIds[track.id] ? 'Retrying…' : 'Retry'"></span>
+                            </button>
                             <button
                                 type="button"
                                 @click="promptDelete(track)"
