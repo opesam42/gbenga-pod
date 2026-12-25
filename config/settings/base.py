@@ -148,6 +148,8 @@ ALLOWED_MIME_TYPES = {
     'audio/wav',
     'audio/aac',
     'audio/x-aac',
+    'audio/x-hx-aac-adts',
+    'audio/x-hx-aac-adif',
     'audio/flac',
     'audio/ogg',
     'audio/mp4',
