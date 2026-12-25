@@ -483,3 +483,47 @@ class HLSMuxerService:
                 loudness_range=float(analysis["input_lra"]),
                 max_true_peak=float(analysis["input_tp"]),
             )
+
+def can_decode_audio(
+    audio_path: Path,
+    seconds: float = 5.0,
+    timeout: float = 30.0,
+) -> bool:
+    """Return whether FFmpeg can decode the first few seconds of audio.
+
+    ffprobe only reads headers (and trusts the .mp3 extension), so garbage
+    named .mp3 still "has an mp3 stream". Decoding a short sample proves the
+    bytes are real audio before the expensive pipeline runs.
+
+    - exit 0          -> True  (decodes fine)
+    - exit > 0        -> False (bad data: caller raises InvalidAudioError)
+    - killed (exit<0) -> AudioProcessingError (worker problem, retryable)
+    - timeout         -> AudioProcessingError via _execute_cmd (retryable)
+    """
+    command = [
+        "ffmpeg",
+        "-nostdin",
+        "-v", "error",
+        "-t", str(seconds),      # before -i: read only the first N seconds
+        "-i", str(audio_path),
+        "-map", "0:a:0",
+        "-f", "null",
+        "-",
+    ]
+
+    result = HLSMuxerService._execute_cmd(command, timeout=timeout, check=False)
+
+    if result.returncode < 0:
+        # Killed by a signal (e.g. OOM): the file isn't proven bad.
+        raise AudioProcessingError(
+            f"FFmpeg decode check was killed by signal {-result.returncode}."
+        )
+
+    if result.returncode != 0:
+        logger.info(
+            "FFmpeg could not decode uploaded audio: %s",
+            result.stderr.strip()[-500:],
+        )
+        return False
+
+    return True

@@ -17,6 +17,7 @@ from processing_engine.services import (
     HLSMuxerService,
     is_mp3_audio_file,
     is_valid_audio_file,
+    can_decode_audio,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,13 @@ def process_audio_track(self, track_id: str) -> None:
             raise InvalidAudioError(
                 f"Uploaded {ext or 'audio'} file does not contain a valid audio stream."
             )
+
+        # this help catch invalid mp3 escaping the above checks
+        if not can_decode_audio(local_input_path):
+            raise InvalidAudioError(
+                "Uploaded file could not be decoded as audio."
+            )
+        
 
         muxer = HLSMuxerService()
         result = muxer.process_track(

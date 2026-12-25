@@ -164,7 +164,7 @@
                                 x-show="track.status === 'FAILED' && track.can_requeue"
                                 type="button"
                                 @click="requeueTrack(track)"
-                                :disabled="requeueingIds[track.id]"
+                                :disabled="!!requeueingIds[track.id]"
                                 class="font-semibold text-orange-300 hover:text-orange-200 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                                 <span x-text="requeueingIds[track.id] ? 'Retrying…' : 'Retry'"></span>
